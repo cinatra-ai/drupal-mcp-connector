@@ -24,13 +24,13 @@ describe("what each Drupal tool states about acting outward (cinatra#4515)", () 
     return "outward" in config ? config.outward : UNSTATED;
   }
 
-  it("states exactly: none on the two read tools, {} on publish, nothing on the rest", () => {
+  it("states exactly: none on the four read tools, {} on publish, nothing on the rest", () => {
     const stated = Object.fromEntries(
       [...registeredConfigs()].map(([name, config]) => [name, statement(config)]),
     );
     expect(stated).toEqual({
-      drupal_status: UNSTATED,
-      drupal_instances_list: UNSTATED,
+      drupal_status: "none",
+      drupal_instances_list: "none",
       drupal_node_get: "none",
       drupal_node_read_for_edit: UNSTATED,
       drupal_node_update: UNSTATED,
@@ -42,7 +42,12 @@ describe("what each Drupal tool states about acting outward (cinatra#4515)", () 
 
   it("states the exact text \"none\" on the read tools, not another value", () => {
     const configs = registeredConfigs();
-    for (const name of ["drupal_node_get", "drupal_node_list"]) {
+    for (const name of [
+      "drupal_status",
+      "drupal_instances_list",
+      "drupal_node_get",
+      "drupal_node_list",
+    ]) {
       expect(configs.get(name)?.outward).toBe("none");
     }
   });

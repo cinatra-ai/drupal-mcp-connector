@@ -140,13 +140,22 @@ const OUTWARD = { outward: {} };
 
 // cinatra#4515: `drupal_node_get` and `drupal_node_list` state the opposite,
 // `outward: "none"`: they only read pages from the site and change nothing,
-// there or in this instance. The statement lets the host tell "does not act
-// outward" from "nothing stated". It is a statement, not a permission: the
-// host still decides the tool by its own rules. A host older than SDK ABI
-// 2.9.0 cannot read the value and holds the tool during an agent run. The other
-// tools of this connector state nothing here yet. Spread from a constant like
-// `outward` above.
-const NO_OUTWARD_TOOL_NAMES = new Set(["drupal_node_get", "drupal_node_list"]);
+// there or in this instance. `drupal_status` and `drupal_instances_list` state
+// it too: they read this instance's own instance rows (the credential binding
+// is redacted) and make no call to a site. The statement lets the host tell
+// "does not act outward" from "nothing stated". It is a statement, not a
+// permission: the host still decides the tool by its own rules. A host older
+// than SDK ABI 2.9.0 cannot read the value and holds the tool during an agent
+// run. `drupal_node_read_for_edit` states nothing on purpose: its registration
+// declares `passthroughStep: "read"` and the host serves that only on a
+// registration with no `outward` (see below). The three write tools state
+// nothing here yet. Spread from a constant like `outward` above.
+const NO_OUTWARD_TOOL_NAMES = new Set([
+  "drupal_status",
+  "drupal_instances_list",
+  "drupal_node_get",
+  "drupal_node_list",
+]);
 const NO_OUTWARD = { outward: "none" as const };
 
 // cinatra#3745 (owner decision 1234 A): a flow step reads the page and writes
