@@ -12,8 +12,8 @@ The Cinatra primitive names (what the LLM calls) map to `drupal/mcp_tools` tool 
 
 | Cinatra primitive | drupal/mcp_tools tool | Notes |
 |---|---|---|
-| `drupal_status` | — | Local status check, no MCP call |
-| `drupal_instances_list` | — | Reads from DB; returns rows verbatim; credentials live only in the Nango vault and are resolved at call time |
+| `drupal_status` | — | Local status check, no MCP call. Declares `outward: "none"`: it only reads |
+| `drupal_instances_list` | — | Reads from DB; returns rows verbatim; credentials live only in the Nango vault and are resolved at call time. Declares `outward: "none"`: it only reads |
 | `drupal_node_get` | `mcp_jsonapi_list_entities`; `cinatra_read_protected_revision` only when that call throws; `mcp_tools_get_recent_content` when that call returns no node or the module read fails too | The module reader serves an endpoint that lists only the Cinatra module tools; it is not tried when the generic read answers without the node. **No get-by-ID tool exists** — pulls the recent-content list and finds the node by `id` / `nid`; `mcp_tools_search_content` requires ≥3-char queries and does not support nid-specific lookup. Declares `outward: "none"`: it only reads |
 | `drupal_node_read_for_edit` | `cinatra_read_protected_revision` without `revision_id`, only | The read a bound edit starts from: every editable field value and the module's `binding`. Declared `passthroughStep: "read"`, no `outward`. Writes nothing |
 | `drupal_node_update` | `mcp_update_content`; with `expectedBinding`: `cinatra_read_protected_revision` (field structure) + `cinatra_write_unpublished` | `nid` sent as a string (PHP `strtolower()` type fix); maps `fields` input → `updates` arg |

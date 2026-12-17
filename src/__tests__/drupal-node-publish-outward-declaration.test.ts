@@ -6,7 +6,7 @@ import { registerDrupalPrimitives } from "../mcp/registry";
 // its registration, so the host holds each call of it in an agent run for the
 // person's recorded decision. `drupal_node_publish` takes a node id and no stored item with a revision, so its declaration names no
 // subject: it is exactly `{}`. It is the only tool of this connector that
-// declares `outward: {}`; the two read tools state `outward: "none"` instead
+// declares `outward: {}`; the four read tools state `outward: "none"` instead
 // (outward-statements.test.ts).
 describe("drupal_node_publish declares that it acts outward (cinatra#3745)", () => {
   function registeredConfigs(): Map<string, Record<string, unknown>> {
