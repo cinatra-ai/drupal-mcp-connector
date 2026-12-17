@@ -131,12 +131,23 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
 // cinatra#3745: `drupal_node_publish` publishes on a person's behalf, so its
 // registration declares `outward`: the host holds each call of it during an
 // agent run for the person's recorded decision. It takes a node id and no
-// stored item with a revision, so it names no subject. No other tool here acts
-// outward. A declaration only adds a hold; it never authorizes a call. A host
-// that does not read the field ignores it. Spread from a constant so an SDK
-// config type without the field still accepts it.
+// stored item with a revision, so it names no subject. A declaration only adds
+// a hold; it never authorizes a call. A host that does not read the field
+// ignores it. Spread from a constant so an SDK config type without the field
+// still accepts it.
 const OUTWARD_TOOL_NAMES = new Set(["drupal_node_publish"]);
 const OUTWARD = { outward: {} };
+
+// cinatra#4515: `drupal_node_get` and `drupal_node_list` state the opposite,
+// `outward: "none"`: they only read pages from the site and change nothing,
+// there or in this instance. The statement lets the host tell "does not act
+// outward" from "nothing stated". It is a statement, not a permission: the
+// host still decides the tool by its own rules. A host older than SDK ABI
+// 2.9.0 cannot read the value and holds the tool during an agent run. The other
+// tools of this connector state nothing here yet. Spread from a constant like
+// `outward` above.
+const NO_OUTWARD_TOOL_NAMES = new Set(["drupal_node_get", "drupal_node_list"]);
+const NO_OUTWARD = { outward: "none" as const };
 
 // cinatra#3745 (owner decision 1234 A): a flow step reads the page and writes
 // the reviewed change without a model. The host serves a connector tool to such
@@ -216,6 +227,7 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
         description: meta.description,
         inputSchema: HANDLER_VALIDATED_TOOL_NAMES.has(name) ? handlerValidated(name, meta.inputSchema) : meta.inputSchema,
         ...(OUTWARD_TOOL_NAMES.has(name) ? OUTWARD : {}),
+        ...(NO_OUTWARD_TOOL_NAMES.has(name) ? NO_OUTWARD : {}),
         ...(PASSTHROUGH_STEPS[name] ?? {}),
       },
       async (input): Promise<ExtensionMcpToolResult> => {

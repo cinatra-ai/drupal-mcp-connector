@@ -167,7 +167,7 @@ describe("registry declarations", () => {
     expect(config?.passthroughStep).toBe("read");
     expect(config && "outward" in config).toBe(false);
   });
-  it("declares passthroughStep publishing on the three write tools and keeps outward on publish only", () => {
+  it("declares passthroughStep publishing on the three write tools and outward: {} on publish", () => {
     const seen = configs();
     for (const name of ["drupal_node_update", "drupal_node_publish", "drupal_node_create_draft_revision"]) expect(seen.get(name)?.passthroughStep).toBe("publishing");
     expect(seen.get("drupal_node_publish")?.outward).toEqual({});
