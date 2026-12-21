@@ -137,6 +137,8 @@
       }
     },
     "consumes": [],
-    "mcpPrimitivePrefixes": ["drupal_"]
+    "mcpPrimitivePrefixes": ["drupal_"],
+    "connectionKeys": ["drupal"],
+    "uiSurface": "bundled-react"
   }
 }
