@@ -5,7 +5,7 @@
 // interface. Spellings that mean the same to Compose pass.
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
@@ -15,13 +15,13 @@ type Port = string | number | { host_ip?: string; published?: string | number; t
 type Pairs = string[] | Record<string, unknown>;
 type Service = {
   image?: string;
-  build?: unknown;
+  build?: string | Record<string, unknown>;
   container_name?: string;
   network_mode?: string;
   extends?: unknown;
   entrypoint?: string | string[];
   ports?: Port[];
-  volumes?: (string | { target?: string })[];
+  volumes?: (string | { source?: string; target?: string })[];
   extra_hosts?: Pairs;
   environment?: Pairs;
 };
@@ -55,6 +55,22 @@ const pairs = (value: Pairs = {}): Record<string, string> =>
       : Object.entries(value).map(([key, v]) => [key, byDefault(v)]),
   );
 
+/** One mount as `[source, target]`. */
+const mount = (volume: string | { source?: string; target?: string }): string[] =>
+  typeof volume === "string"
+    ? byDefault(volume).split(":").slice(0, 2)
+    : [byDefault(volume.source), byDefault(volume.target)];
+
+/** A path below dev-services/ in one spelling: `./drupal/` and `drupal` are the same folder. */
+const path = (value: unknown): string => posix.normalize(byDefault(value)).replace(/\/$/, "");
+
+/** What Compose builds an image from, short form included, with everything that can put another source in its place. */
+const buildSource = (build: NonNullable<Service["build"]>) => {
+  const { context, dockerfile = "Dockerfile", dockerfile_inline, target, additional_contexts } =
+    typeof build === "string" ? { context: build } as Record<string, unknown> : build;
+  return { context: path(context), dockerfile: path(dockerfile), dockerfile_inline, target, additional_contexts };
+};
+
 /** `name@digest` of an image: Docker pulls by digest, so the tag and the default registry do not count. */
 const pulled = (ref: string): string =>
   byDefault(ref).replace(/^docker\.io\//, "").replace(/^library\//, "").replace(/:[^:@/]+(?=@)/, "");
@@ -65,7 +81,7 @@ const code = (path: string): string => read(path).replace(/^\s*#.*$/gm, "");
 const MARIADB = "mariadb@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0";
 const DRUPAL = "drupal@sha256:19d937805c0ad5e5dde5750237633b5da5d367779ebb9b694b53a4e1cdf79ef5";
 // These two work together; drupal/tool 1.0.0-rc1 breaks this mcp_tools release.
-const MODULES = { mcp_tools: "1.0.0-beta19", tool: "1.0.0-beta12" };
+const MODULES = ["drupal/mcp_tools:1.0.0-beta19", "drupal/tool:1.0.0-beta12"];
 
 describe("dev-services/compose.yml", () => {
   it("is complete in itself: no include and no extends", () => {
@@ -86,9 +102,7 @@ describe("dev-services/compose.yml", () => {
   it("gives Drupal what the development hook looks for inside the container", () => {
     // The hook reads a running bootstrap from the file name of the entrypoint.
     expect(String(services.drupal.entrypoint)).toContain("cinatra-drupal-entrypoint");
-    const targets = services.drupal.volumes?.map((v) =>
-      typeof v === "string" ? byDefault(v).replace(/:(ro|rw|z|Z)$/, "").split(":").pop() : v.target,
-    );
+    const targets = services.drupal.volumes?.map((v) => mount(v)[1]);
     expect(targets).toContain("/drupal/web/modules/custom/cinatra");
     expect(targets).toContain("/drupal/config/sync");
     expect(pairs(services.drupal.environment).CINATRA_DEV_SITE).toBe("1");
@@ -97,6 +111,15 @@ describe("dev-services/compose.yml", () => {
   it("starts the pinned database and the image it builds itself", () => {
     const images = Object.entries(services).filter(([, s]) => s.build === undefined);
     expect(Object.fromEntries(images.map(([name, s]) => [name, pulled(s.image ?? "")]))).toEqual({ "drupal-db": MARIADB });
+    // The Dockerfile whose pins are checked below must be the one Compose builds.
+    const built = Object.entries(services).flatMap(([name, s]) => (s.build === undefined ? [] : [[name, buildSource(s.build)]]));
+    expect(Object.fromEntries(built)).toEqual({ drupal: { context: "drupal", dockerfile: "Dockerfile" } });
+  });
+
+  it("runs the entrypoint whose pins are checked below", () => {
+    const mounts = Object.fromEntries(services.drupal.volumes?.map((v) => [mount(v)[1], path(mount(v)[0])]) ?? []);
+    const command = [services.drupal.entrypoint].flat().join(" ").split(/\s+/).find((word) => word.includes("cinatra-drupal-entrypoint"));
+    expect(mounts[command ?? ""]).toBe("drupal/entrypoint.sh");
   });
 
   it("publishes only the known ports, on the loopback interface", () => {
@@ -123,8 +146,10 @@ describe("the pins of the Drupal image", () => {
   });
 
   it.each(["drupal/Dockerfile", "drupal/entrypoint.sh"])("installs the pinned mcp_tools and tool modules in %s", (path) => {
-    const versions = [...code(path).matchAll(/drupal\/(mcp_tools|tool)[:=]([^\s"']+)/g)].map((m) => [m[1], m[2]]);
-    expect(Object.fromEntries(versions)).toEqual(MODULES);
+    // Every mention in a `composer require` counts, one without a version too.
+    const requires = code(path).replace(/\\\n/g, " ").match(/composer require .*/g) ?? [];
+    const modules = requires.flatMap((line) => line.match(/drupal\/(?:mcp_tools|tool)(?![\w-])[^\s"';]*/g) ?? []);
+    expect([...new Set(modules.map((m) => m.replace("=", ":")))].sort()).toEqual(MODULES);
   });
 
   it("installs the same major version of Drush as the application", () => {

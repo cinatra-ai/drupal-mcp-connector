@@ -3,12 +3,15 @@ set -euo pipefail
 
 # Entrypoint of the development Drupal. It starts a background task and then
 # hands over to Apache. The background task waits for the database, installs
-# Drupal when needed, enables the contributed modules and the Cinatra module,
-# creates a remote key for the MCP endpoint, adds the demo content, and writes
-# READY_FILE, which the health check in ../compose.yml looks for. A failure of a
-# required step ends the task or keeps READY_FILE away, so the container never
-# gets healthy; the log names the step. Only the clone of the Cinatra module may
-# be absent.
+# Drupal into an empty database, enables the contributed modules and the Cinatra
+# module, adds the demo content, and writes READY_FILE, which the health check in
+# ../compose.yml looks for. A failure of a required step ends the task or keeps
+# READY_FILE away, so the container never gets healthy; the log names the step.
+# Only the clone of the Cinatra module may be absent, and only the export of the
+# configuration may fail.
+#
+# No password and no key goes to the log. The task creates no key for the MCP
+# endpoint: the connector's development hook makes its own.
 #
 # The Drupal code and the contributed modules are in the image (Dockerfile). The
 # container must have this file as cinatra-drupal-entrypoint.sh: the connector's
@@ -52,16 +55,29 @@ wait_for_db() {
 }
 
 install_drupal_if_needed() {
+  local tables=""
   cd "$DRUPAL_PATH"
-  if [ ! -f "$SITES_DIR/settings.php" ] || ! drush --root="$WEB_ROOT" status --field=bootstrap 2>/dev/null | grep -q "Successful"; then
-    log "Installing Drupal..."
+  # site:install drops every table, so only an empty database may get it. Any
+  # other state that is not a finished installation (a module that breaks Drupal,
+  # a lost settings volume, an interrupted installation) needs a person.
+  tables="$(mysql -h drupal-db -u drupal -p"$DRUPAL_DB_PASSWORD" -N -B \
+    -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'drupal'" 2>/dev/null)" || tables=""
+  if [ "$tables" = "0" ]; then
+    log "The database is empty — installing Drupal..."
     drush --root="$WEB_ROOT" site:install standard \
       --db-url="mysql://drupal:${DRUPAL_DB_PASSWORD}@drupal-db/drupal" \
       --account-name="$DRUPAL_ADMIN_USER" \
       --account-pass="$DRUPAL_ADMIN_PASS" \
       --site-name="Cinatra Dev Drupal" -y
-  else
+  elif [ -z "$tables" ]; then
+    log "ERROR: the tables of the database could not be counted — nothing was changed"
+    return 1
+  elif [ "$(drush --root="$WEB_ROOT" state:get install_task 2>/dev/null)" = "done" ]; then
     log "Drupal already installed"
+  else
+    log "ERROR: the database has $tables tables, but Drupal does not start from it or its installation never finished — nothing was changed"
+    log "Look at 'drush --root=$WEB_ROOT status' in this container. Repair the cause and restart, or delete the data with 'docker compose down -v' for a new site"
+    return 1
   fi
 }
 
@@ -135,9 +151,13 @@ install_german() {
   if ! drush --root="$WEB_ROOT" pm:list --status=enabled --field=name 2>/dev/null | grep -qx "language"; then
     log "Installing language + locale modules..."
     drush --root="$WEB_ROOT" en language locale -y
-    drush --root="$WEB_ROOT" language:add de || log "WARNING: German language add failed (may already exist)"
   else
     log "language module already enabled"
+  fi
+  # Looked up on its own, so a start that ended between the two steps is completed.
+  if [ "$(drush --root="$WEB_ROOT" config:get language.entity.de id --format=string 2>/dev/null)" != "de" ]; then
+    log "Adding the German language..."
+    drush --root="$WEB_ROOT" language:add de
   fi
 }
 
@@ -165,7 +185,7 @@ apply_mcp_tools_patches() {
   if [ -f "$AUDIT_FILE" ] && grep -q 'strtolower($key)' "$AUDIT_FILE"; then
     log "Applying mcp_tools AuditLogger PHP 8 strtolower patch..."
     sed -i 's/\$lowerKey = strtolower(\$key);/\$lowerKey = strtolower((string) \$key); \/\/ PHP 8 fix: array keys can be int/' "$AUDIT_FILE"
-    drush --root="$WEB_ROOT" cr >/dev/null 2>&1 || true
+    drush --root="$WEB_ROOT" cr
     log "AuditLogger patch applied"
   fi
   # drupal/mcp_tools ^1.0 ContentAnalysisService::getRecentContent() calls date() with
@@ -178,7 +198,7 @@ apply_mcp_tools_patches() {
     log "Applying mcp_tools ContentAnalysisService PHP 8 date() int cast patch..."
     sed -i "s/date('Y-m-d H:i:s', \\\$node->getCreatedTime())/date('Y-m-d H:i:s', (int) \\\$node->getCreatedTime())/g" "$CONTENT_FILE"
     sed -i "s/date('Y-m-d H:i:s', \\\$node->getChangedTime())/date('Y-m-d H:i:s', (int) \\\$node->getChangedTime())/g" "$CONTENT_FILE"
-    drush --root="$WEB_ROOT" cr >/dev/null 2>&1 || true
+    drush --root="$WEB_ROOT" cr
     log "ContentAnalysisService date() patch applied"
   fi
 }
@@ -312,8 +332,6 @@ install_mcp_tools() {
     drush --root="$WEB_ROOT" config:set mcp_tools_remote.settings uid 1 -y
     drush --root="$WEB_ROOT" config:set mcp_tools_remote.settings allow_uid1 true -y
     drush --root="$WEB_ROOT" config:set mcp_tools_remote.settings enabled true -y
-    drush --root="$WEB_ROOT" mcp-tools:remote-key-create --label="cinatra-dev" --scopes=read,write || \
-      log "WARNING: key may already exist (idempotent skip)"
   else
     log "mcp_tools already enabled"
   fi
@@ -323,14 +341,20 @@ install_mcp_tools() {
 # enabled this boot. bootstrap() gates export_config on it so a boot that could
 # NOT enable the widget never persists a cinatra-less config to config/sync.
 WIDGET_ENABLED=0
-# Set to 1 when the clone of the Cinatra module is there but cannot be enabled.
+# Set to 1 when the folder of the Cinatra module is not empty but the module
+# cannot be enabled, or when the cache rebuild after it fails.
 WIDGET_FAILED=0
 
 activate_widget_module() {
-  if drush --root="$WEB_ROOT" pm:list --status=enabled --field=name 2>/dev/null | grep -qx "cinatra"; then
-    WIDGET_ENABLED=1
+  # The folder first: a site that has the module enabled keeps saying so when its
+  # clone is broken.
+  if [ -z "$(ls -A "$WEB_ROOT/modules/custom/cinatra")" ]; then
+    log "No clone of the Cinatra module: $WEB_ROOT/modules/custom/cinatra is empty — the site runs without it"
   elif [ ! -f "$WEB_ROOT/modules/custom/cinatra/cinatra.module" ]; then
-    log "No clone of the Cinatra module at $WEB_ROOT/modules/custom/cinatra — the site runs without it"
+    WIDGET_FAILED=1
+    log "ERROR: $WEB_ROOT/modules/custom/cinatra is not empty but has no cinatra.module — it is no usable clone of the Cinatra module; the site will not be ready"
+  elif module_is_enabled cinatra; then
+    WIDGET_ENABLED=1
   else
     # A freshly mounted module is not yet in Drupal's cached extension list, and
     # `drush en cinatra` then fails with "missing modules cinatra". A cache
@@ -352,36 +376,25 @@ activate_widget_module() {
   # CINATRA_BASE_URL (http://host.docker.internal:3000) would get wrong. The
   # connector's development hook (src/dev-setup.ts) owns cinatra_url + api_key
   # + instance_id and pushes the browser-safe values on each start of Cinatra.
-  drush --root="$WEB_ROOT" cr || true
+  if ! drush --root="$WEB_ROOT" cr; then
+    WIDGET_FAILED=1
+    log "ERROR: the cache rebuild failed — the site will not be ready"
+  fi
 }
 
 CONFIG_SYNC_DIR="/drupal/config/sync"
 
-import_config_if_available() {
-  # If the config/sync dir has YAML files, import them so a fresh install
-  # gets the correct modules, content types, and fields without manual setup.
-  if [ -d "$CONFIG_SYNC_DIR" ] && [ "$(ls -A "$CONFIG_SYNC_DIR" 2>/dev/null | grep -c '\.yml$')" -gt 0 ]; then
-    log "Config YAML files found — running drush config:import..."
-    drush --root="$WEB_ROOT" config:import --source="$CONFIG_SYNC_DIR" -y || \
-      log "WARNING: config:import had errors (partial import may be OK on first run)"
-  else
-    log "No config YAML files in $CONFIG_SYNC_DIR — skipping config:import"
-  fi
-}
-
 export_config() {
-  # Only persist config when the cinatra widget module actually enabled this
-  # boot. On a boot where the module was not yet mounted, the active config
-  # lists NO cinatra module; exporting it would overwrite config/sync (a writable bind mount) with a cinatra-less core.extension.yml,
-  # and a later config:import would then keep the widget disabled even once the
-  # module IS present. Skipping the export leaves the last good config in place;
-  # the seeded content is in the DB regardless, and the next boot with the module
-  # present enables the widget and re-exports a complete config.
+  # The folder is a copy to read or to compare. It is never imported here: an
+  # import puts back the last export and so undoes every setting somebody changed
+  # since, and a new site refuses the export of another one.
+  # Without the Cinatra module the last export stays, because it is the complete
+  # one.
   if [ "$WIDGET_ENABLED" != "1" ]; then
     log "Skipping config export — cinatra widget module not enabled this boot (would persist an incomplete config)"
     return 0
   fi
-  log "Exporting config to $CONFIG_SYNC_DIR for fresh-setup reproducibility..."
+  log "Exporting config to $CONFIG_SYNC_DIR..."
   drush --root="$WEB_ROOT" config:export --destination="$CONFIG_SYNC_DIR" -y || \
     log "WARNING: config:export failed — check permissions on $CONFIG_SYNC_DIR"
 }
@@ -406,12 +419,11 @@ bootstrap() {
   install_mcp_tools
   apply_mcp_tools_patches
   install_german
-  import_config_if_available
   activate_widget_module
   export_config
   seed_content
   if [ "$WIDGET_FAILED" = "1" ]; then
-    log "ERROR: bootstrap incomplete — the cinatra module is not enabled"
+    log "ERROR: bootstrap incomplete — see the ERROR lines above"
     return 1
   fi
   touch "$READY_FILE"
