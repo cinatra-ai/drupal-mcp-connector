@@ -16,6 +16,31 @@ Read and explicitly publish Drupal content from Cinatra agents. Update unpublish
 
 **Troubleshooting:** check `/_mcp_tools` reachability and Nango connection for an unreachable `drupal_status`; renew the Bearer token for a `401`.
 
+## Development services
+
+`dev-services/compose.yml` starts Drupal 11 with a MariaDB database, Drush, the modules `mcp_tools` 1.0.0-beta19, `tool` 1.0.0-beta12 and `paragraphs`, and some demo pages, for local work on this connector. It needs Docker and an image build on the first start. Every login in the file is a fixed development value, so never use it for production. Run the commands in the root folder of this repository.
+
+1. Clone the Cinatra module into the folder the compose file mounts (git ignores it): `git clone https://github.com/cinatra-ai/drupal-module.git dev-services/drupal-module`. Without it the site runs, but the widget and Cinatra's development setup do not. Clone before the first start: Docker creates an empty folder in its place.
+2. Start Drupal and wait until it is installed and filled: `docker compose -f dev-services/compose.yml up -d --build --wait`. It answers on `http://localhost:8082`; sign in at `/user/login` as `admin` with the password `cinatra`. The MCP endpoint is `/_mcp_tools`.
+3. Stop: `docker compose -f dev-services/compose.yml down`. Add `-v` to delete the data too. The exported site configuration stays in `dev-services/drupal/config/`; delete that folder for a completely new site.
+
+Set a variable in the shell or in `dev-services/.env` (git ignores the file):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DRUPAL_DEV_HTTP_PORT` | `8082` | Port of Drupal on this machine |
+| `DRUPAL_DEV_DB_PORT` | `3308` | Port of MariaDB on this machine |
+| `DRUPAL_DEV_CONTAINER_PREFIX` | `cinatra-drupal` | Start of every container name |
+| `DRUPAL_DEV_ADMIN_PASSWORD` | `cinatra` | Password of the Drupal user `admin`; set it before the first start |
+| `DRUPAL_DEV_DB_PASSWORD` | `drupal` | Password of the database user `drupal`, letters and digits only; set it before the first start |
+| `DRUPAL_DEV_DB_ROOT_PASSWORD` | `drupal-root` | Password of the database user `root`; set it before the first start |
+| `DRUPAL_DEV_MODULE_DIR` | `./drupal-module` | Folder of the Cinatra module, relative to `dev-services/` |
+| `DRUPAL_DEV_CINATRA_URL` | `http://host.docker.internal:3000` | Where the module sends its server-side calls; the module accepts only `localhost`, `127.0.0.1`, `[::1]` and `host.docker.internal` as the host |
+
+The first start also creates a remote key for the MCP endpoint and prints it in the log of the Drupal container. Cinatra's development setup creates its own key. It finds Drupal by the container name `cinatra-drupal-1` and port 8082. With another prefix or port, add the site on the settings page.
+
+The services are those of the `drupal` profile in the Cinatra repository. The differences: both ports are published on `127.0.0.1` only, the MariaDB image is bound to a digest, Drupal has a health check that passes only when every required step of the first start worked, the values in the table are variables, the demo content file holds only the Drupal part, no profile is needed, and the project has its own name and so its own data. The module `tool` is pinned to 1.0.0-beta12, which the Cinatra repository leaves open: with 1.0.0-rc1, `mcp_tools` 1.0.0-beta19 answers every MCP call with an error 500 (tested on 2026-12-23). The variable `MCP_TOOLS_API_KEY` is gone, because nothing reads it. The agent runtime, which that profile starts too, stays in the Cinatra repository. Both use the same container names and ports, so run only one at a time and remove the other with `down` first.
+
 ## Works with
 
 - Drupal 10 and 11 with `drupal/mcp_tools`

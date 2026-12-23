@@ -1,0 +1,39 @@
+{
+  "$comment": "Demo nodes that seed-content.php adds to the development Drupal. All content is fictional and generic; never put a real brand here. Each item has a stable fixtureId. Raise `version` to apply a change to items that nobody has edited.",
+  "version": 1,
+  "drupal": {
+    "nodes": [
+      {
+        "fixtureId": "drupal-article-welcome",
+        "type": "article",
+        "title": "Welcome to your demo site",
+        "status": true,
+        "body": "<p>This is a generic demo article seeded automatically into your local development Drupal so the connector has real content to operate on. Everything here is fictional and safe to edit or delete.</p><p>Use it to try the Cinatra content editor: open the assistant, ask it to refine this article, and watch a draft revision appear in Drupal.</p>",
+        "summary": "A generic demo article so your dev Drupal is never empty.",
+        "tags": [
+          "demo",
+          "getting-started"
+        ]
+      },
+      {
+        "fixtureId": "drupal-article-product-update",
+        "type": "article",
+        "title": "Product update: faster content workflows",
+        "status": true,
+        "body": "<p>Brightwater Logistics (a fictional demo company) today announced improvements to its content publishing workflow. Editors can now move a draft from idea to published article in a single review pass.</p><p>This placeholder article exists only in your local dev environment. Replace it with your own content at any time.</p>",
+        "summary": "A fictional product-update article for demoing the editorial flow.",
+        "tags": [
+          "demo",
+          "announcement"
+        ]
+      },
+      {
+        "fixtureId": "drupal-page-about",
+        "type": "page",
+        "title": "About this demo",
+        "status": true,
+        "body": "<p>This basic page is part of the generic dev fixtures. It demonstrates the <em>page</em> content type alongside the <em>article</em> nodes seeded into this site.</p><p>None of this content represents a real organisation — it is here purely to make local development and demos feel realistic.</p>"
+      }
+    ]
+  }
+}
