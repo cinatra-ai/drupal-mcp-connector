@@ -1,0 +1,95 @@
+# Drupal for local development and demos of this connector.
+# Never for production: every login below is a fixed development value.
+#
+#   docker compose -f dev-services/compose.yml up -d --build --wait
+#
+# Drupal then answers on http://localhost:8082. Where the Cinatra module comes
+# from, how to change the ports and how to remove everything: README.md,
+# "Development services".
+#
+# The versions of Drupal and its modules are in drupal/Dockerfile. At a change
+# of the database image:
+#   docker buildx imagetools inspect mariadb:11.4
+#
+# The connector's development hook (src/dev-setup.ts) looks for the container
+# `cinatra-drupal-1` and for port 8082. With another container prefix or port
+# the services run, and you add the site on the settings page.
+name: cinatra-drupal-dev
+
+services:
+  # drupal/entrypoint.sh connects to this service by its name.
+  drupal-db:
+    image: mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0 # multi-arch
+    container_name: ${DRUPAL_DEV_CONTAINER_PREFIX:-cinatra-drupal}-db-1
+    # LOOPBACK ONLY: the passwords below are known to everybody.
+    ports:
+      - "127.0.0.1:${DRUPAL_DEV_DB_PORT:-3308}:3306"
+    environment:
+      MARIADB_DATABASE: drupal
+      MARIADB_USER: drupal
+      MARIADB_PASSWORD: ${DRUPAL_DEV_DB_PASSWORD:-drupal}
+      MARIADB_ROOT_PASSWORD: ${DRUPAL_DEV_DB_ROOT_PASSWORD:-drupal-root}
+    volumes:
+      - cinatra-drupal-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  drupal:
+    container_name: ${DRUPAL_DEV_CONTAINER_PREFIX:-cinatra-drupal}-1
+    # The image has Drush and the contributed modules built in
+    # (drupal/Dockerfile). `pull_policy: build` keeps an image of the same name
+    # in a registry out.
+    build:
+      context: ./drupal
+    image: cinatra-drupal-dev:11
+    pull_policy: build
+    # LOOPBACK ONLY: the administrator's password is known to everybody.
+    ports:
+      - "127.0.0.1:${DRUPAL_DEV_HTTP_PORT:-8082}:80"
+    environment:
+      DRUPAL_ADMIN_USER: admin
+      DRUPAL_ADMIN_PASS: ${DRUPAL_DEV_ADMIN_PASSWORD:-cinatra}
+      DRUPAL_DB_PASSWORD: ${DRUPAL_DEV_DB_PASSWORD:-drupal}
+      DRUPAL_SITE_URL: http://localhost:${DRUPAL_DEV_HTTP_PORT:-8082}
+      # Where the Cinatra module sends its server-side calls. Inside the
+      # container `localhost` is the container, so they go to this machine.
+      CINATRA_BASE_URL: ${DRUPAL_DEV_CINATRA_URL:-http://host.docker.internal:3000}
+      # The development-site marker. The submodule `cinatra_dev_site` of the
+      # Cinatra module serves its tools only in a process that has it as exactly
+      # "1". The web server answers the MCP requests, so it belongs here.
+      CINATRA_DEV_SITE: "1"
+    volumes:
+      - cinatra-drupal:/drupal/web/sites/default
+      # The Cinatra module, a clone of its own repository. Without it the site
+      # runs, but the development hook and the widget do not.
+      - ${DRUPAL_DEV_MODULE_DIR:-./drupal-module}:/drupal/web/modules/custom/cinatra
+      # The development hook finds a running bootstrap by this file name.
+      - ./drupal/entrypoint.sh:/usr/local/bin/cinatra-drupal-entrypoint.sh:ro
+      # The exported configuration of the site; git ignores it.
+      - ./drupal/config/sync:/drupal/config/sync
+      # The demo content, outside the web root.
+      - ./drupal/seed-content.php:/opt/cinatra-dev-content/seed-content.php:ro
+      - ./drupal/seed-content.json:/opt/cinatra-dev-content/seed-content.json:ro
+    entrypoint: ["/usr/local/bin/cinatra-drupal-entrypoint.sh"]
+    command: ["apache2-foreground"]
+    # Healthy when the entrypoint has installed Drupal, enabled the modules and
+    # added the demo content, and the start page answers.
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/cinatra-drupal-ready && curl -fsS -o /dev/null http://localhost/"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+    depends_on:
+      drupal-db:
+        condition: service_healthy
+    # `host.docker.internal` is this machine. Drupal is the service that calls
+    # Cinatra; Docker Engine on Linux knows the name only through this mapping.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  cinatra-drupal-db:
+  cinatra-drupal:
