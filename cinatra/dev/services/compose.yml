@@ -4,8 +4,8 @@
 #   docker compose -f cinatra/dev/services/compose.yml up -d --build --wait
 #
 # Drupal then answers on http://localhost:8082. Where the Cinatra module comes
-# from, how to change the ports and how to remove everything: README.md,
-# "Development services".
+# from, how to change the ports and how to remove everything:
+# cinatra/dev/README.md.
 #
 # The versions of Drupal and its modules are in drupal/Dockerfile. At a change
 # of the database image:
