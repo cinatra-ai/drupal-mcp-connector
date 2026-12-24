@@ -64,8 +64,9 @@ services:
     volumes:
       - cinatra-drupal:/drupal/web/sites/default
       # The Cinatra module, a clone of its own repository. Without it the site
-      # runs, but the development hook and the widget do not.
-      - ${DRUPAL_DEV_MODULE_DIR:-./drupal-module}:/drupal/web/modules/custom/cinatra
+      # runs, but the development hook and the widget do not. The folder is
+      # written out: Cinatra's demo setup refuses a variable in a mount.
+      - ./drupal-module:/drupal/web/modules/custom/cinatra
       # The development hook finds a running bootstrap by this file name.
       - ./drupal/entrypoint.sh:/usr/local/bin/cinatra-drupal-entrypoint.sh:ro
       # The exported configuration of the site; git ignores it.

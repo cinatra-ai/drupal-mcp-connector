@@ -34,7 +34,6 @@ Set a variable in the shell or in `cinatra/dev/services/.env` (git ignores the f
 | `DRUPAL_DEV_ADMIN_PASSWORD` | `cinatra` | Password of the Drupal user `admin`; set it before the first start |
 | `DRUPAL_DEV_DB_PASSWORD` | `drupal` | Password of the database user `drupal`, letters and digits only; set it before the first start |
 | `DRUPAL_DEV_DB_ROOT_PASSWORD` | `drupal-root` | Password of the database user `root`; set it before the first start |
-| `DRUPAL_DEV_MODULE_DIR` | `./drupal-module` | Folder of the Cinatra module, relative to `cinatra/dev/services/` |
 | `DRUPAL_DEV_CINATRA_URL` | `http://host.docker.internal:3000` | Where the module sends its server-side calls; the module accepts only `localhost`, `127.0.0.1`, `[::1]` and `host.docker.internal` as the host |
 
 A start installs Drupal only into an empty database. When Drupal cannot start from a database with content, the start changes nothing, the container does not get healthy, and `docker logs cinatra-drupal-1` names the cause. The log never shows a password or a key.
