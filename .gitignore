@@ -22,8 +22,8 @@ pnpm-lock.yaml
 yarn.lock
 
 # --- Development services: the clone of the Cinatra module and the exported site configuration ---
-dev-services/drupal-module/
-dev-services/drupal/config/
+cinatra/dev/services/drupal-module/
+cinatra/dev/services/drupal/config/
 
 # --- Editor / OS ---
 .vscode/

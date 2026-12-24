@@ -1,7 +1,7 @@
 # Drupal for local development and demos of this connector.
 # Never for production: every login below is a fixed development value.
 #
-#   docker compose -f dev-services/compose.yml up -d --build --wait
+#   docker compose -f cinatra/dev/services/compose.yml up -d --build --wait
 #
 # Drupal then answers on http://localhost:8082. Where the Cinatra module comes
 # from, how to change the ports and how to remove everything: README.md,
