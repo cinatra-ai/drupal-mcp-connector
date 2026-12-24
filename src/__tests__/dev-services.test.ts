@@ -1,5 +1,5 @@
 // The development hook finds Drupal by a fixed container name and port, and
-// looks at fixed places inside the container. The compose file in dev-services/
+// looks at fixed places inside the container. The compose file in cinatra/dev/services/
 // must bring up exactly those by default, on the Drupal service, must run the
 // pinned images and modules, and must publish nothing beyond the loopback
 // interface. Spellings that mean the same to Compose pass.
@@ -26,7 +26,7 @@ type Service = {
   environment?: Pairs;
 };
 
-const read = (path: string): string => readFileSync(join(__dirname, "../../dev-services", path), "utf8");
+const read = (path: string): string => readFileSync(join(__dirname, "../../cinatra/dev/services", path), "utf8");
 
 // Merge keys on: Compose resolves `<<`, so a port that arrives through one counts.
 const file = parse(read("compose.yml"), { merge: true }) as { include?: unknown; services: Record<string, Service> };
@@ -61,7 +61,7 @@ const mount = (volume: string | { source?: string; target?: string }): string[] 
     ? byDefault(volume).split(":").slice(0, 2)
     : [byDefault(volume.source), byDefault(volume.target)];
 
-/** A path below dev-services/ in one spelling: `./drupal/` and `drupal` are the same folder. */
+/** A path below cinatra/dev/services/ in one spelling: `./drupal/` and `drupal` are the same folder. */
 const path = (value: unknown): string => posix.normalize(byDefault(value)).replace(/\/$/, "");
 
 /** What Compose builds an image from, short form included, with everything that can put another source in its place. */
@@ -83,7 +83,7 @@ const DRUPAL = "drupal@sha256:19d937805c0ad5e5dde5750237633b5da5d367779ebb9b694b
 // These two work together; drupal/tool 1.0.0-rc1 breaks this mcp_tools release.
 const MODULES = ["drupal/mcp_tools:1.0.0-beta19", "drupal/tool:1.0.0-beta12"];
 
-describe("dev-services/compose.yml", () => {
+describe("cinatra/dev/services/compose.yml", () => {
   it("is complete in itself: no include and no extends", () => {
     expect(file.include).toBeUndefined();
     for (const [name, s] of Object.entries(services)) expect(s.extends, name).toBeUndefined();

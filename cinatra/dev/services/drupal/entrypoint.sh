@@ -91,7 +91,7 @@ $settings['cache']['bins']['dynamic_page_cache'] = 'cache.backend.null';
 $settings['cache']['bins']['page'] = 'cache.backend.null';
 $config['system.performance']['css']['preprocess'] = FALSE;
 $config['system.performance']['js']['preprocess'] = FALSE;
-// The config sync directory is bind-mounted (dev-services/compose.yml).
+// The config sync directory is bind-mounted (cinatra/dev/services/compose.yml).
 $settings['config_sync_directory'] = '/drupal/config/sync';
 EOF
   fi
@@ -404,7 +404,7 @@ SEED_CONTENT_JSON="/opt/cinatra-dev-content/seed-content.json"
 
 seed_content() {
   # Seed generic, fictional demo nodes (idempotent). The script + manifest are
-  # bind-mounted by dev-services/compose.yml.
+  # bind-mounted by cinatra/dev/services/compose.yml.
   log "Seeding generic dev content via drush php:script..."
   CINATRA_DEV_CONTENT_JSON="$SEED_CONTENT_JSON" \
     drush --root="$WEB_ROOT" php:script "$SEED_CONTENT_SCRIPT"

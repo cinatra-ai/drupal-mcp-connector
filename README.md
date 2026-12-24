@@ -18,13 +18,13 @@ Read and explicitly publish Drupal content from Cinatra agents. Update unpublish
 
 ## Development services
 
-`dev-services/compose.yml` starts Drupal 11 with a MariaDB database, Drush, the modules `mcp_tools` 1.0.0-beta19, `tool` 1.0.0-beta12 and `paragraphs`, and some demo pages, for local work on this connector. It needs Docker and an image build on the first start. Every login in the file is a fixed development value, so never use it for production. Run the commands in the root folder of this repository.
+`cinatra/dev/services/compose.yml` starts Drupal 11 with a MariaDB database, Drush, the modules `mcp_tools` 1.0.0-beta19, `tool` 1.0.0-beta12 and `paragraphs`, and some demo pages, for local work on this connector. It needs Docker and an image build on the first start. Every login in the file is a fixed development value, so never use it for production. Run the commands in the root folder of this repository.
 
-1. Clone the Cinatra module into the folder the compose file mounts (git ignores it): `git clone https://github.com/cinatra-ai/drupal-module.git dev-services/drupal-module`. A new site runs without it, but the widget and Cinatra's development setup do not; a site that has the module enabled does not start without it. Clone before the first start: Docker creates an empty folder in its place.
-2. Start Drupal and wait until it is installed and filled: `docker compose -f dev-services/compose.yml up -d --build --wait`. It answers on `http://localhost:8082`; sign in at `/user/login` as `admin` with the password `cinatra`. The MCP endpoint is `/_mcp_tools`.
-3. Stop: `docker compose -f dev-services/compose.yml down`. Add `-v` to delete the data too. Every start exports the site configuration to `dev-services/drupal/config/`, to read or compare; the site never reads it back.
+1. Clone the Cinatra module into the folder the compose file mounts (git ignores it): `git clone https://github.com/cinatra-ai/drupal-module.git cinatra/dev/services/drupal-module`. A new site runs without it, but the widget and Cinatra's development setup do not; a site that has the module enabled does not start without it. Clone before the first start: Docker creates an empty folder in its place.
+2. Start Drupal and wait until it is installed and filled: `docker compose -f cinatra/dev/services/compose.yml up -d --build --wait`. It answers on `http://localhost:8082`; sign in at `/user/login` as `admin` with the password `cinatra`. The MCP endpoint is `/_mcp_tools`.
+3. Stop: `docker compose -f cinatra/dev/services/compose.yml down`. Add `-v` to delete the data too. Every start exports the site configuration to `cinatra/dev/services/drupal/config/`, to read or compare; the site never reads it back.
 
-Set a variable in the shell or in `dev-services/.env` (git ignores the file):
+Set a variable in the shell or in `cinatra/dev/services/.env` (git ignores the file):
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -34,7 +34,7 @@ Set a variable in the shell or in `dev-services/.env` (git ignores the file):
 | `DRUPAL_DEV_ADMIN_PASSWORD` | `cinatra` | Password of the Drupal user `admin`; set it before the first start |
 | `DRUPAL_DEV_DB_PASSWORD` | `drupal` | Password of the database user `drupal`, letters and digits only; set it before the first start |
 | `DRUPAL_DEV_DB_ROOT_PASSWORD` | `drupal-root` | Password of the database user `root`; set it before the first start |
-| `DRUPAL_DEV_MODULE_DIR` | `./drupal-module` | Folder of the Cinatra module, relative to `dev-services/` |
+| `DRUPAL_DEV_MODULE_DIR` | `./drupal-module` | Folder of the Cinatra module, relative to `cinatra/dev/services/` |
 | `DRUPAL_DEV_CINATRA_URL` | `http://host.docker.internal:3000` | Where the module sends its server-side calls; the module accepts only `localhost`, `127.0.0.1`, `[::1]` and `host.docker.internal` as the host |
 
 A start installs Drupal only into an empty database. When Drupal cannot start from a database with content, the start changes nothing, the container does not get healthy, and `docker logs cinatra-drupal-1` names the cause. The log never shows a password or a key.

@@ -5,6 +5,7 @@
   "files": [
     "src",
     "cinatra",
+    "!cinatra/dev",
     "!src/__tests__/"
   ],
   "type": "module",
