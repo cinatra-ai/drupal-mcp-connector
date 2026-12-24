@@ -131,6 +131,10 @@ describe("cinatra/dev/services/compose.yml", () => {
     for (const [name, s] of Object.entries(services)) expect(byDefault(s.network_mode), name).not.toBe("host");
   });
 
+  it("writes out the folder of the Cinatra module: Cinatra's demo setup refuses a variable in a mount", () => {
+    expect(services.drupal.volumes).toContain("./drupal-module:/drupal/web/modules/custom/cinatra");
+  });
+
   it("lets Drupal, the service that calls Cinatra, reach the host", () => {
     expect(pairs(services.drupal.extra_hosts)["host.docker.internal"]).toBe("host-gateway");
     expect(pairs(services.drupal.environment).CINATRA_BASE_URL).toBe("http://host.docker.internal:3000");
