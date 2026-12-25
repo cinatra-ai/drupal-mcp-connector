@@ -216,7 +216,8 @@ export async function DrupalSettingsPage({ ctx }: { ctx: ExtensionHostContext })
                     return (
                       <div
                         key={instance.id}
-                        className="rounded-card flex items-center justify-between gap-3 border border-line p-3"
+                        data-corner="box"
+                        className="rounded-xl flex items-center justify-between gap-3 border border-line p-3"
                       >
                         <div className="flex min-w-0 flex-col gap-1">
                           <div className="flex items-center gap-2">
