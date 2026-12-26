@@ -48,7 +48,7 @@ async function saveInstanceAction(formData: FormData): Promise<void> {
   const siteUrl = (formData.get("siteUrl") as string) ?? "";
   const mcpApiKey = (formData.get("mcpApiKey") as string) ?? "";
   await getDrupalDeps().saveInstance({ id, name, siteUrl, mcpApiKey });
-  revalidatePath("/connectors/drupal");
+  revalidatePath("/connectors/cinatra-ai/drupal-mcp-connector/setup");
 }
 
 async function deleteInstanceAction(formData: FormData): Promise<void> {
@@ -57,7 +57,7 @@ async function deleteInstanceAction(formData: FormData): Promise<void> {
   const id = (formData.get("id") as string) ?? "";
   if (!id) return;
   await getDrupalDeps().deleteInstance(id);
-  revalidatePath("/connectors/drupal");
+  revalidatePath("/connectors/cinatra-ai/drupal-mcp-connector/setup");
 }
 
 // ---------------------------------------------------------------------------

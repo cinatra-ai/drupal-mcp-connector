@@ -31,6 +31,14 @@ const flat = src.replace(/\s+/g, " ");
 // tabs at all and carries no `divider` prop).
 const tabbedBody = src.slice(src.indexOf("const instances = listMcpInstancesSorted()"));
 
+it.each(["saveInstanceAction", "deleteInstanceAction"])(
+  "%s revalidates the Drupal setup page",
+  (action) => {
+    const body = src.split(`async function ${action}(`)[1]?.split("\n}")[0];
+    expect(body).toContain('revalidatePath("/connectors/cinatra-ai/drupal-mcp-connector/setup")');
+  },
+);
+
 describe("settings-page — shared sdk-ui Tabs primitive (boundary respect)", () => {
   it("imports the Tabs/TabsListRow/TabsTrigger/TabsContent parts from the shared @cinatra-ai/sdk-ui/tabs subpath", () => {
     const tabsImportLine = src
