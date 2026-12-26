@@ -89,7 +89,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   },
   drupal_node_get: {
     description:
-      "Read a Drupal node by id. Iterates the 100 most-recent nodes via mcp_tools_get_recent_content and matches on node id (drupal/mcp_tools has no direct get-by-id primitive). Returns the matching node object or throws if the node is not in the recent 100.",
+      "Read a Drupal node by id. Iterates the 100 most-recent nodes via mcp_tools_get_recent_content and matches on node id (drupal/mcp_tools has no direct get-by-id primitive). Returns the matching node object or throws if the node is not in the recent 100. An omitted body means the text is unavailable, while an empty string means the body is empty.",
     inputSchema: nodeGetSchema,
   },
   drupal_node_read_for_edit: {

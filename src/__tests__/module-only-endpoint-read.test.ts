@@ -155,10 +155,25 @@ describe("an endpoint that serves only the Cinatra module tools", () => {
     expect(tools()).toContain(GENERIC_LIST);
   });
 
+  it.each([
+    { reason: "no items", body: [] },
+    { reason: "two items", body: [{ value: "A" }, { value: "B" }] },
+    { reason: "a null value", body: [{ value: null }] },
+  ])("drupal_node_get handles a module body with $reason", async ({ body }) => {
+    readerResult((result, args) => args.language
+      ? { ...result, fields: { title: live.title, body } }
+      : result);
+    const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never);
+    expect(node).toMatchObject({ title: "Live title", summary: "" });
+    if (body.length === 0) expect(node).toHaveProperty("body", "");
+    else expect(node).not.toHaveProperty("body");
+  });
+
   it("skips the language-bound read when title is the only editable field", async () => {
     readerResult((result) => ({ ...result, available_fields: ["title"] }));
     const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never) as Record<string, unknown>;
-    expect(node).toMatchObject({ id: "7", nid: 7, uuid: "uuid-7", langcode: "de", status: true, title: "Live title", body: "", summary: "" });
+    expect(node).toMatchObject({ id: "7", nid: 7, uuid: "uuid-7", langcode: "de", status: true, title: "Live title", summary: "" });
+    expect(node).not.toHaveProperty("body");
     expect(readerCalls().map((c) => c[2])).toEqual([{ nid: 7, fields: ["title"] }]);
     expect(tools()).not.toContain(GENERIC_LIST);
   });

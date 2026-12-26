@@ -261,6 +261,8 @@ function buildWidgetActorOverride(
 // The subset of drupal/mcp_tools `serializeEntity` output the read consumes. The
 // module flattens each single-cardinality field to its `value` (or `target_id`),
 // so a text_with_summary `body` arrives as `fields.body` = the raw source HTML.
+// Any other form (several items, an item without a value) stays a list, and a
+// field without a value is left out of the map.
 type McpJsonApiEntity = {
   entity_type?: unknown;
   bundle?: unknown;
@@ -348,13 +350,21 @@ function flattenMcpNode(entity: McpJsonApiEntity): Record<string, unknown> {
         : typeof entity.label === "string"
           ? entity.label
           : "",
-    body: typeof fields.body === "string" ? fields.body : "",
     summary: "",
     status: entity.status,
     // Only a derived code is set: a read that carries its own unsafe
     // `langcode` keeps it as-is above, and the draft write refuses it.
     ...(language !== undefined ? { langcode: language.code } : {}),
   };
+  // The module leaves a field without a value out of its map, so a map without
+  // `body` means an empty body. A body in any other form than text was not got:
+  // the answer then has no `body`, never an empty one.
+  const hasFieldMap = entity.fields && typeof entity.fields === "object" && !Array.isArray(entity.fields);
+  if (hasFieldMap && !Object.hasOwn(fields, "body")) {
+    node.body = "";
+  } else if (!hasFieldMap || typeof node.body !== "string") {
+    delete node.body;
+  }
   if (language?.pathOnly) PATH_ONLY_LANGCODE.add(node);
   return node;
 }
@@ -439,13 +449,16 @@ async function readNodeViaModule(
   const flat = Object.fromEntries(Object.entries(full.fields).map(([name, items]) => [
     name, items.length === 1 && Object.hasOwn(items[0], "value") ? items[0].value : items,
   ]));
+  // An empty item list is an empty body. A body the module does not list as
+  // editable, or in another form than one text, was not got and is left out.
+  if (full.fields.body?.length === 0) flat.body = "";
+  else if (typeof flat.body !== "string") delete flat.body;
   return {
     ...flat,
     id: String(nid),
     nid,
     uuid: full.uuid,
     title: value("title", "value"),
-    body: value("body", "value"),
     summary: value("body", "summary"),
     status: full.is_published,
     langcode: full.language,

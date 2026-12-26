@@ -361,6 +361,19 @@ describe("createDrupalPrimitiveHandlers", () => {
     expect(result.summary).toBe("");
   });
 
+  it.each([
+    { reason: "two items", entity: { fields: { body: [{ value: "A" }, { value: "B" }] } } },
+    { reason: "an item without a value", entity: { fields: { body: [{ format: "basic_html" }] } } },
+    { reason: "a null body", entity: { fields: { body: null } } },
+    { reason: "no fields map", entity: {} },
+  ])("drupal_node_get omits body for $reason", async ({ entity }) => {
+    listMcpInstancesMock.mockReturnValue([inst({ id: "site-1" })]);
+    routeCallDrupalMcp({ read: () => mcpListEnvelope({ id: 9, ...entity }) });
+    const node = await handlers.drupal_node_get({ input: { instanceId: "site-1", nodeId: "9" } } as never);
+    expect(node).toMatchObject({ nid: 9, summary: "" });
+    expect(node).not.toHaveProperty("body");
+  });
+
   it("drupal_node_get falls back to the entity label for title when fields.title is absent", async () => {
     listMcpInstancesMock.mockReturnValue([inst({ id: "site-1" })]);
     routeCallDrupalMcp({
