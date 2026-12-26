@@ -426,6 +426,8 @@ describe("JSON text arguments", () => {
   it.each<[string, Record<string, unknown>, string]>([
     ["both forms", { expectedFields: {}, expectedFieldsJson: "{}" }, "Give the earlier values as expectedFields or as expectedFieldsJson, not both."],
     ["malformed JSON", { expectedFieldsJson: `{${SECRET}` }, expectedObject],
+    ["an empty text", { expectedFieldsJson: "" }, expectedObject],
+    ["a null text", { expectedFieldsJson: "null" }, expectedObject],
     ["an array", { expectedFieldsJson: JSON.stringify([SECRET]) }, expectedObject],
     ["oversized text", { expectedFieldsJson: JSON.stringify({ title: "é".repeat(JSON_ARGUMENT_MAX_BYTES / 2) }) }, `expectedFieldsJson is larger than ${JSON_ARGUMENT_MAX_BYTES} bytes.`],
   ])("refuses %s for expectedFieldsJson without echoing the text", async (_name, extra, message) => {
