@@ -340,6 +340,25 @@ describe("drupal_node_create_draft_revision with expectedBinding", () => {
     expect(writes()).toHaveLength(0);
   });
 
+  it("makes the same draft writer call with expectedFieldsJson as with expectedFields", async () => {
+    routeDraft();
+    const expectedFields = { title: "Old" };
+    await expect(draft({ expectedFields })).resolves.toMatchObject({ ok: true });
+    await expect(draft({ expectedFieldsJson: JSON.stringify(expectedFields) })).resolves.toMatchObject({ ok: true });
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1]).toEqual(writes()[0]);
+  });
+
+  it("refuses stale expectedFieldsJson before writing", async () => {
+    routeDraft();
+    const expectedFieldsJson = JSON.stringify({ title: "Other" });
+    await expect(draft({ expectedFieldsJson })).resolves.toMatchObject({ ok: false, code: "node_changed" });
+    await expect(call("drupal_node_create_draft_revision", {
+      instanceId: "site", nodeId: "7", fields: { title: "New" }, expectedFieldsJson,
+    })).rejects.toThrow(/changed since the earlier read/);
+    expect(writes()).toHaveLength(0);
+  });
+
   it("refuses a scalar edit of a multi-valued field with invalid_input", async () => {
     routeDraft({ fields: { ...before, title: [{ value: "A" }, { value: "B" }] } });
     expect(await failure(draft())).toMatch(/^invalid_input: /);
@@ -403,6 +422,21 @@ describe("drupal_node_create_draft_revision with expectedBinding", () => {
 
 describe("JSON text arguments", () => {
   const SECRET = "Secret page words";
+  const expectedObject = "expectedFieldsJson must be the text of a JSON object.";
+  it.each<[string, Record<string, unknown>, string]>([
+    ["both forms", { expectedFields: {}, expectedFieldsJson: "{}" }, "Give the earlier values as expectedFields or as expectedFieldsJson, not both."],
+    ["malformed JSON", { expectedFieldsJson: `{${SECRET}` }, expectedObject],
+    ["an empty text", { expectedFieldsJson: "" }, expectedObject],
+    ["a null text", { expectedFieldsJson: "null" }, expectedObject],
+    ["an array", { expectedFieldsJson: JSON.stringify([SECRET]) }, expectedObject],
+    ["oversized text", { expectedFieldsJson: JSON.stringify({ title: "é".repeat(JSON_ARGUMENT_MAX_BYTES / 2) }) }, `expectedFieldsJson is larger than ${JSON_ARGUMENT_MAX_BYTES} bytes.`],
+  ])("refuses %s for expectedFieldsJson without echoing the text", async (_name, extra, message) => {
+    const input = { instanceId: "site", nodeId: "7", fieldsJson: JSON.stringify({ title: "New" }), ...extra };
+    await expect(call("drupal_node_create_draft_revision", input)).rejects.toMatchObject({ message });
+    await expect(call("drupal_node_create_draft_revision", { ...input, expectedBinding: publishedBinding }))
+      .resolves.toMatchObject({ ok: false, code: "invalid_input", message });
+    expect(callDrupalMcp).not.toHaveBeenCalled();
+  });
   it("accepts fieldsJson and expectedBindingJson as the object forms", async () => {
     await call("drupal_node_update", { instanceId: "site", nodeId: "7", fieldsJson: JSON.stringify({ title: "New" }), expectedBindingJson: JSON.stringify(binding) });
     expect(calls().find((c) => c[1] === WRITE_UNPUBLISHED)?.[2]).toMatchObject({ updates: { title: [{ value: "New" }] }, expected_changed: 1700000000 });

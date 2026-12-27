@@ -99,7 +99,7 @@ export const nodeGetSchema = z.object({
 // cinatra#3745: the write tools take the binding of an earlier
 // drupal_node_read_for_edit read (`expectedBinding`), and a flow step without a
 // model may send the object arguments as JSON text (`fieldsJson`,
-// `expectedBindingJson`). Exactly one form of each pair; fields are required.
+// `expectedFieldsJson`, `expectedBindingJson`). Use one form per argument.
 const FIELDS_DESCRIPTION = "Field updates: canonical field names mapped to the new values.";
 const FIELDS_JSON_DESCRIPTION = "The same field updates as the text of a JSON object, for a caller that can send only text. Give fields or fieldsJson, not both.";
 const BINDING_DESCRIPTION = "The binding from drupal_node_read_for_edit. When given, the write happens only if the page is unchanged since that read; the Cinatra module compares it under the node lock.";
@@ -125,7 +125,8 @@ export const nodeCreateDraftSchema = z.object({
   instanceId: z.string().min(1),
   nodeId: z.string().regex(/^[1-9]\d*$/),
   language: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional(),
-  expectedFields: z.record(z.string(), z.unknown()).optional(),
+  expectedFields: z.record(z.string(), z.unknown()).optional().describe("Values of the fields being edited from an earlier read."),
+  expectedFieldsJson: z.string().optional().describe("Earlier field values as JSON object text. Give expectedFields or expectedFieldsJson, not both."),
   fields: z.record(z.string(), z.unknown()).optional().describe(FIELDS_DESCRIPTION),
   ...editArguments,
 }).strict();
@@ -837,7 +838,7 @@ export function createDrupalPrimitiveHandlers() {
         : checkEditBinding(edit.binding, { instanceId: parsed.instanceId, nid: Number(parsed.nodeId), language: parsed.language });
       if (edit.fields === undefined) throw exitError(binding, REFUSAL.noFields, new Error("No fields provided."));
       if (binding && !binding.published) throw REFUSAL.unpublishedBinding();
-      const input = { ...parsed, fields: edit.fields, language: binding?.language ?? parsed.language };
+      const input = { ...parsed, fields: edit.fields, expectedFields: edit.expectedFields, language: binding?.language ?? parsed.language };
       const instance = await boundInstanceAndAuthority(binding, input.instanceId, "drupal_node_create_draft_revision");
       // A bound draft needs the module version whose writers bind the
       // translation and compare the reviewed values.

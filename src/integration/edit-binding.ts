@@ -260,6 +260,7 @@ export function objectOrJsonText(
 }
 
 export const FIELDS_ARGUMENT = { object: "fields", text: "fieldsJson", both: "Give the field updates as fields or as fieldsJson, not both." };
+const EXPECTED_FIELDS_ARGUMENT = { object: "expectedFields", text: "expectedFieldsJson", both: "Give the earlier values as expectedFields or as expectedFieldsJson, not both." };
 export const BINDING_ARGUMENT = { object: "expectedBinding", text: "expectedBindingJson", both: "Give the binding as expectedBinding or as expectedBindingJson, not both." };
 
 // ---------------------------------------------------------------------------
@@ -432,11 +433,15 @@ export async function runBound<T>(body: (stage: BoundStage) => Promise<T>): Prom
   }
 }
 
-/** The field updates and the binding of a write call, each from its object or
+/** The field updates, earlier values and binding of a write call, each from its object or
  * JSON text form, the binding first. On a bound call a fixed argument refusal
  * carries its code: `invalid_binding` for the binding, `invalid_input` for the
  * fields. Without a binding the messages stay as they are. */
-export function editArgumentsOf(input: { fields?: Record<string, unknown>; fieldsJson?: string; expectedBinding?: Record<string, unknown>; expectedBindingJson?: string }, bound: boolean) {
+export function editArgumentsOf(input: {
+  fields?: Record<string, unknown>; fieldsJson?: string;
+  expectedFields?: Record<string, unknown>; expectedFieldsJson?: string;
+  expectedBinding?: Record<string, unknown>; expectedBindingJson?: string;
+}, bound: boolean) {
   const coded = <T>(code: string, read: () => T): T => {
     try {
       return read();
@@ -447,7 +452,8 @@ export function editArgumentsOf(input: { fields?: Record<string, unknown>; field
   };
   const binding = coded("invalid_binding", () => objectOrJsonText(input.expectedBinding, input.expectedBindingJson, BINDING_ARGUMENT));
   const fields = coded("invalid_input", () => objectOrJsonText(input.fields, input.fieldsJson, FIELDS_ARGUMENT));
-  return { fields, binding };
+  const expectedFields = coded("invalid_input", () => objectOrJsonText(input.expectedFields, input.expectedFieldsJson, EXPECTED_FIELDS_ARGUMENT));
+  return { fields, expectedFields, binding };
 }
 
 /** A bound write as a RESULT, never a throw: its own result with `ok: true`,
