@@ -6,7 +6,7 @@ Read and explicitly publish Drupal content from Cinatra agents. Update unpublish
 
 **Usage:** discover sites with `drupal_instances_list`; ask an agent to read nodes, update unpublished fields or publish explicitly. `drupal_content_editor_run` accepts plain-language edits.
 
-**Configuration:** supply `siteUrl` and `nangoConnectionId` per instance. Bearer tokens stay in the Nango vault and are resolved at call time.
+**Configuration:** supply `siteUrl` and `nangoConnectionId` per instance. Bearer tokens stay in the Nango vault and are resolved at call time. The manifest declares `apiKey` as secret in the `drupal_widget_auth` settings row.
 
 **Architecture:** the connector owns the MCP client, instance settings and activation of drupal-mcp/widget-auth capabilities. Its `cinatra.devSetup` hook provisions the local fixture.
 

@@ -72,6 +72,9 @@
     "logo": "./cinatra/logo.svg",
     "providesExternalMcpToolbox": true,
     "serverEntry": "./register",
+    "secretSettingsFields": {
+      "drupal_widget_auth": ["apiKey"]
+    },
     "devSetup": "./src/dev-setup",
     "requestedHostPorts": [
       "nango",
