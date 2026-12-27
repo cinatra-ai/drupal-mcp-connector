@@ -18,11 +18,6 @@ export default defineConfig({
         find: "@cinatra-ai/drupal-mcp-connector/mcp-handlers",
         replacement: path.join(__dirname, "src/mcp/handlers.ts"),
       },
-      // @cinatra-ai/drupal-mcp-connector/widget-chat-tool — resolve to real source (test in same package)
-      {
-        find: "@cinatra-ai/drupal-mcp-connector/widget-chat-tool",
-        replacement: path.join(__dirname, "src/widget-chat-tool.ts"),
-      },
       // @/ → src/ (repo root src, same as the main app)
       { find: /^@\/(.+)$/, replacement: path.join(repoRoot, "src") + "/$1" },
     ],

@@ -4,7 +4,7 @@ Read and explicitly publish Drupal content from Cinatra agents. Update unpublish
 
 **Install:** add the connector from the Cinatra marketplace. Install `drupal/mcp_tools ^1.0` on Drupal and expose `/_mcp_tools` to Cinatra. Create a Nango `cinatra-drupal` connection (provider: `private-api-bearer`); register each site URL and connection ID in **Settings → Integrations → Drupal**. Published-page edits also need the Cinatra Drupal module's protected draft tools and Content Moderation.
 
-**Usage:** discover sites with `drupal_instances_list`; ask an agent to read nodes, update unpublished fields or publish explicitly. `drupal_content_editor_run` accepts plain-language edits.
+**Usage:** discover sites with `drupal_instances_list`; ask an agent to read nodes, update unpublished fields or publish explicitly.
 
 **Configuration:** supply `siteUrl` and `nangoConnectionId` per instance. Bearer tokens stay in the Nango vault. The manifest declares `apiKey` in `drupal_widget_auth` as secret.
 
