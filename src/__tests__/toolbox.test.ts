@@ -164,6 +164,20 @@ describe("createDrupalExternalMcpToolbox().buildTools", () => {
   // confused-deputy / cross-tenant authz bypass prevention.
   // -------------------------------------------------------------------------
   describe("actor-scoped, fail-closed instance resolution", () => {
+    it("injects nothing when the host adapter rejects the authorized list", async () => {
+      listAuthorizedMcpInstances.mockRejectedValueOnce(new Error("Host lister unavailable"));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        expect(await createDrupalExternalMcpToolbox().buildTools("any-provider")).toEqual([]);
+        expect(listAuthorizedMcpInstances).toHaveBeenCalledOnce();
+        expect(listMcpInstances).not.toHaveBeenCalled();
+        expect(buildNangoBearerHeader).not.toHaveBeenCalled();
+        expect(probeMcp).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it("NEGATIVE — foreign/unauthorized actor: host returns no authorized instances → ZERO tools, NO credential resolved", async () => {
       // The host's listAuthorizedMcpInstances has resolved the trusted actor and
       // found the actor's org is entitled to NONE of the configured Drupal

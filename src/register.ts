@@ -50,13 +50,8 @@ type HostContentEditorDispatchShape = {
 };
 type HostDrupalMcpShape = {
   listInstances: DrupalConnectorDeps["listMcpInstances"];
-  // ACTOR-SCOPED instance lister. OPTIONAL on the host service shape so this
-  // connector compiles + activates against BOTH a pre-cutover host (member absent
-  // → external-MCP toolbox fails closed: no tools) and a post-cutover host that
-  // publishes the trusted-actor-scoped impl. The host
-  // resolves the trusted actor from the MCP request frame (NEVER connector
-  // input), returns ONLY the actor's org-entitled instances, and returns []
-  // fail-closed when no actor resolves.
+  // The host derives the person from the request and lists authorized sites.
+  // A missing member makes the adapter reject when called.
   listAuthorizedInstances?: NonNullable<DrupalConnectorDeps["listAuthorizedMcpInstances"]>;
   probe: DrupalConnectorDeps["probeMcp"];
   resolveServerUrl: DrupalConnectorDeps["resolveMcpServerUrl"];
@@ -133,18 +128,13 @@ function buildHostBoundDeps(ctx: ExtensionHostContext): DrupalConnectorDeps {
     dispatchContentEditor: (input) => contentEditor().dispatch(input),
     buildNangoBearerHeader: (input) => nango().buildBearerAuthHeaderFromNango(input),
     listMcpInstances: () => drupalMcp().listInstances(),
-    // Actor-scoped instance lister for the
-    // external-MCP toolbox-injection path. ALWAYS bound to a LAZY function (no
-    // host resolution at construction — preserves the probe-safe no-I/O
-    // invariant); at CALL time it resolves the host service and forwards to
-    // `listAuthorizedInstances` IF the host publishes it (post-#321 host),
-    // otherwise FAILS CLOSED by returning [] (pre-#321 host) — the toolbox then
-    // injects no tools and NEVER falls back to the unscoped `listInstances`. The
-    // host impl derives the trusted actor from the MCP request frame and applies
-    // the same org/entitlement gate as the write-authority service.
+    // Resolve lazily. The listing tool propagates failures and the toolbox
+    // catches them and injects no tools.
     listAuthorizedMcpInstances: async () => {
       const svc = drupalMcp();
-      if (typeof svc.listAuthorizedInstances !== "function") return [];
+      if (typeof svc.listAuthorizedInstances !== "function") {
+        throw new Error("Drupal instance listing denied: host listAuthorizedInstances is unavailable.");
+      }
       return svc.listAuthorizedInstances();
     },
     probeMcp: (siteUrl, authHeader) => drupalMcp().probe(siteUrl, authHeader),
@@ -159,14 +149,8 @@ function buildHostBoundDeps(ctx: ExtensionHostContext): DrupalConnectorDeps {
     saveInstance: (input) => drupalMcp().saveInstance(input),
     deleteInstance: (id) => drupalMcp().deleteInstance(id),
     listInstanceStatuses: () => drupalMcp().getInstanceStatuses(),
-    // cinatra#409 — per-user write authorization. Binds to the connector's OWN
-    // static KIND ("drupal") — the host maps it to BOTH the package id and the
-    // instance reader; the connector forwards only instanceId+primitiveName, and
-    // the host impl derives the trusted actor from the MCP request frame and
-    // throws on deny / null actor (fail-closed). If the host service is absent
-    // (old host), hostService() throws → here the throw surfaces as a REJECTED
-    // promise (async member) so the awaiting writer denies (never writes
-    // unguarded), the same as a real deny.
+    // Node reads and writes share the host's per-instance use check.
+    // The host resolves the person from the active request.
     requireInstanceWriteAuthority: async (input) =>
       writeAuthority().selectForConnector("drupal").requireWrite(input),
   };

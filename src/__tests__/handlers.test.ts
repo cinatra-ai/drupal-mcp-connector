@@ -12,6 +12,7 @@ import { createDrupalPrimitiveHandlers } from "@cinatra-ai/drupal-mcp-connector/
 
 // Deps-slot member mocks for the host-bound instance-admin surface.
 const listMcpInstancesMock = vi.fn((): any[] => []);
+const listAuthorized = vi.fn<() => Promise<DrupalMcpInstance[]>>();
 const getApiStatusMock = vi.fn(async () => ({ instanceCount: 0, instances: [] as any[] }));
 // cinatra#409 — per-user write-authority gate mock. Default = ALLOW (resolves)
 // so the pre-existing write happy-path tests keep their original behavior; the
@@ -29,6 +30,7 @@ function registerHandlersDepsStub() {
     dispatchContentEditor: vi.fn(async () => ""),
     buildNangoBearerHeader: vi.fn(async () => ({ Authorization: "Bearer test" })),
     listMcpInstances: listMcpInstancesMock,
+    listAuthorizedMcpInstances: listAuthorized,
     probeMcp: async () => "registered" as const,
     resolveMcpServerUrl: (siteUrl: string) => siteUrl.replace(/\/+$/, "") + "/_mcp_tools",
     isPrivateUrl: () => false,
@@ -117,6 +119,7 @@ describe("createDrupalPrimitiveHandlers", () => {
   beforeEach(() => {
     handlers = createDrupalPrimitiveHandlers();
     listMcpInstancesMock.mockReset();
+    listAuthorized.mockReset().mockResolvedValue([]);
     listMcpInstancesMock.mockReturnValue([]);
     getApiStatusMock.mockClear();
     // Reset the write-authority gate to its default ALLOW behavior each test.
@@ -148,28 +151,50 @@ describe("createDrupalPrimitiveHandlers", () => {
     expect(getApiStatusMock).toHaveBeenCalledTimes(1);
   });
 
-  it("drupal_instances_list sorts most-recently-updated first (the host listDrupalInstances ordering)", async () => {
-    listMcpInstancesMock.mockReturnValue([
-      { ...inst({ id: "old" }), updatedAt: "2026-01-01T00:00:00Z" },
+  const listSites = () => (handlers as any).drupal_instances_list({
+    primitiveName: "drupal_instances_list", input: {}, actor: {}, mode: "agentic",
+  });
+
+  it("drupal_instances_list returns only authorized sites, most recently updated first", async () => {
+    const allowed = [
+      inst({ id: "old" }),
       { ...inst({ id: "new" }), updatedAt: "2026-02-01T00:00:00Z" },
-    ]);
-    const result = (await (handlers as any).drupal_instances_list({
-      primitiveName: "drupal_instances_list",
-      input: {},
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    })) as any[];
-    expect(result.map((i) => i.id)).toEqual(["new", "old"]);
+    ];
+    listMcpInstancesMock.mockReturnValue([...allowed, inst({ id: "other" })]);
+    listAuthorized.mockResolvedValue(allowed);
+    const result = await listSites();
+    expect(result.map((row: DrupalMcpInstance) => row.id)).toEqual(["new", "old"]);
+    expect(JSON.stringify(result)).not.toMatch(/nangoConnectionId|providerConfigKey/);
+    expect(listMcpInstancesMock).not.toHaveBeenCalled();
+  });
+
+  it("drupal_instances_list returns an empty authorized list", async () => {
+    listMcpInstancesMock.mockReturnValue([inst()]);
+    await expect(listSites()).resolves.toEqual([]);
+    expect(listAuthorized).toHaveBeenCalledOnce();
+    expect(listMcpInstancesMock).not.toHaveBeenCalled();
+  });
+
+  for (const kind of ["absent", "not callable"]) {
+    it(`drupal_instances_list refuses when the lister is ${kind}`, async () => {
+      const deps = getDrupalDeps();
+      if (kind === "absent") delete deps.listAuthorizedMcpInstances;
+      else Object.assign(deps, { listAuthorizedMcpInstances: false });
+      await expect(listSites()).rejects.toThrow(/Drupal read "drupal_instances_list" denied: .*unavailable/);
+      expect(listMcpInstancesMock).not.toHaveBeenCalled();
+    });
+  }
+
+  it("drupal_instances_list propagates a rejected lookup", async () => {
+    const refusal = new Error("Lookup failed");
+    listAuthorized.mockRejectedValueOnce(refusal);
+    await expect(listSites()).rejects.toBe(refusal);
+    expect(listMcpInstancesMock).not.toHaveBeenCalled();
   });
 
   it("drupal_instances_list redacts the Nango credential binding at the read boundary", async () => {
-    listMcpInstancesMock.mockReturnValue([inst({ id: "a" }), inst({ id: "b" })]);
-    const result = (await (handlers as any).drupal_instances_list({
-      primitiveName: "drupal_instances_list",
-      input: {},
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    })) as any;
+    listAuthorized.mockResolvedValue([inst({ id: "a" }), inst({ id: "b" })]);
+    const result = await listSites();
     expect(Array.isArray(result)).toBe(true);
     expect(result).toHaveLength(2);
     // The LLM tool caller must NEVER receive the credential binding: the vault
@@ -587,6 +612,8 @@ describe("createDrupalPrimitiveHandlers", () => {
 // ---------------------------------------------------------------------------
 
 import {
+  type DrupalMcpInstance,
+  getDrupalDeps,
   registerDrupalConnector,
   _resetDrupalDepsForTests,
 } from "../deps";

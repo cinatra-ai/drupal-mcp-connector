@@ -193,10 +193,7 @@ export type DrupalMcpInstanceStatus = {
 };
 
 /**
- * Per-user / per-connector-instance write-authority gate input (cinatra#409).
- *
- * The handler passes ONLY the non-identity coordinates of the write: which
- * `instanceId` the write targets and which `primitiveName` is being invoked.
+ * Node reads and writes pass only the instance ID and primitive name.
  * The CALLER IDENTITY IS NEVER PASSED HERE — the host implementation derives the
  * trusted actor (`userId`/subject = the carrier run's `runBy`, `orgId`,
  * `orgRole`, `platformRole`, `sourceType`) host-side from the active MCP request
@@ -204,13 +201,13 @@ export type DrupalMcpInstanceStatus = {
  * connector can never assert or forge identity through tool input.
  */
 export type RequireInstanceWriteAuthorityInput = {
-  /** The instance the write targets (the tool INPUT argument naming WHICH
+  /** The instance the node tool targets (the tool INPUT argument naming WHICH
    * instance). The host checks the trusted user holds the required `use` right
    * ON THIS instance via `requireConnectorAuthority(<pkg>, actor, {mode:"use",
    * instanceId})`; `enforceConnectorPolicy` keys on `actor.organizationId`, so a
    * different-org instance denies (no grant for that org's verified actor). */
   instanceId: string;
-  /** The write primitive name, for the audit row only (never an authz input). */
+  /** The node primitive name, for the audit row only (never an authz input). */
   primitiveName: string;
 };
 
@@ -247,23 +244,16 @@ export interface DrupalConnectorDeps {
   buildNangoBearerHeader: (
     input: DrupalNangoBearerHeaderInput,
   ) => Promise<{ Authorization: string } | null>;
-  // ---- external-MCP toolbox surfaces (host-bound; consumed by src/mcp/toolbox.ts) ----
+  // ---- Instance resolution and external-MCP toolbox ----
   /**
-   * ALL configured Drupal instances (host `@/lib/drupal-api` settings) — the
-   * GLOBAL, UNSCOPED list. This is NOT actor-aware: it carries every tenant's
-   * instance rows. It is safe ONLY for the in-process MCP primitive handlers,
-   * where the per-user / per-instance authorization gate
-   * (`requireInstanceWriteAuthority`) runs host-side on the trusted MCP request
-   * frame BEFORE any write. The external-MCP toolbox-injection path
-   * (`src/mcp/toolbox.ts`) MUST NOT use this — it would inject another tenant's
-   * credential-bearing MCP server into an LLM call with no actor check
-   * (confused-deputy authz bypass). The toolbox uses `listAuthorizedMcpInstances` instead.
+   * All configured instances, used by settings and for local instance lookup.
+   * Node tools await requireInstanceWriteAuthority before contacting the site.
+   * The listing tool and toolbox use listAuthorizedMcpInstances.
    */
   listMcpInstances: () => DrupalMcpInstance[];
   /**
-   * ACTOR-SCOPED instance list for the external-MCP toolbox-injection path.
-   * Returns ONLY the Drupal instances the TRUSTED requesting actor's org is
-   * entitled to `use`.
+   * The host lists the instances the requesting person may use for
+   * drupal_instances_list and the external MCP toolbox.
    *
    * AUTHORIZATION-AT-THE-CREDENTIAL-BOUNDARY: the toolbox builds a per-instance
    * Nango bearer header (another tenant's credential) and injects each reachable
@@ -281,11 +271,8 @@ export interface DrupalConnectorDeps {
    * matches the actor's org AND for which the actor holds the connector `use`
    * right (`requireConnectorAuthority(..., {mode:"use", instanceId})`).
    *
-   * FAIL-CLOSED CONTRACT: when NO trusted actor resolves (null `userId`/`orgId` —
-   * e.g. an unauthenticated/legacy call frame), the host impl returns `[]` (NO
-   * tools injected), never the global list. The toolbox additionally treats this
-   * dep being UNBOUND or not-a-function (old/skewed host) as deny — it injects
-   * nothing rather than fall back to the unscoped `listMcpInstances`.
+   * An empty result means no authorized instances. If the lister is missing
+   * or rejects, drupal_instances_list refuses and the toolbox injects nothing.
    */
   listAuthorizedMcpInstances?: () => Promise<DrupalMcpInstance[]>;
   /** Cached reachability probe of an instance's MCP endpoint (host-bound). */
@@ -311,13 +298,10 @@ export interface DrupalConnectorDeps {
   deleteInstance: (id: string) => Promise<void>;
   /** Per-instance MCP reachability statuses (host probe + Nango bearer). */
   listInstanceStatuses: () => Promise<DrupalMcpInstanceStatus[]>;
-  // ---- per-user write-authority gate (cinatra#409; host-bound) ----
+  // ---- Host authorization for node reads and writes ----
   /**
-   * WRITE AUTHZ — per-user / per-connector-instance entitlement gate. EVERY
-   * Drupal write primitive (`drupal_node_update`,
-   * `drupal_node_create_draft_revision`, `drupal_node_publish`) MUST `await`
-   * this BEFORE dispatching the write to `callDrupalMcp`. It THROWS on deny;
-   * resolving without throwing is the only "allow".
+   * Every node read and write awaits the host's per-instance use check
+   * before contacting Drupal. The host rejects a denied request.
    *
    * Host-side the impl: (a) resolves the trusted actor from the active MCP
    * request frame (`resolveExtensionActorContext()` / `resolveExtensionActorSummary()`
@@ -329,11 +313,7 @@ export interface DrupalConnectorDeps {
    * (already true post-#408 because `resolveAgentRunMcpActor` suppresses
    * platform_admin on that path); (e) emits the per-decision audit row.
    *
-   * FAIL-CLOSED CONTRACT: this dep is the handler's only authorization. If it is
-   * UNBOUND on an old host (`getDrupalDeps().requireInstanceWriteAuthority`
-   * absent) the writer MUST throw rather than write — see the handler guards. It
-   * is declared REQUIRED here; the handler additionally guards `typeof !==
-   * "function"` defensively so a skewed/partial binding still fails closed.
+   * Node tools also refuse if this required member is missing or not callable.
    */
   requireInstanceWriteAuthority: (
     input: RequireInstanceWriteAuthorityInput,
@@ -365,13 +345,13 @@ export function _resetDrupalDepsForTests(): void {
   _holder[DRUPAL_DEPS_KEY] = null;
 }
 
-/**
- * Configured instances, most-recently-updated first — the host's
- * `listDrupalInstances()` ordering, replicated connector-side over the
- * `listMcpInstances` rows (shared by the settings page and the MCP handlers).
- */
-export function listMcpInstancesSorted(): DrupalMcpInstance[] {
-  return [...getDrupalDeps().listMcpInstances()].sort((l, r) =>
+/** Match the host's listDrupalInstances ordering without changing its rows. */
+export function sortMcpInstances(instances: DrupalMcpInstance[]): DrupalMcpInstance[] {
+  return [...instances].sort((l, r) =>
     (r.updatedAt ?? "").localeCompare(l.updatedAt ?? ""),
   );
+}
+
+export function listMcpInstancesSorted(): DrupalMcpInstance[] {
+  return sortMcpInstances(getDrupalDeps().listMcpInstances());
 }
