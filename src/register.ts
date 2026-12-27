@@ -4,7 +4,7 @@
 // imports `registerDrupalConnector` — this entry binds the connector's host
 // deps AT ACTIVATION by adapting the per-concern host services published in
 // the capability registry (`@cinatra-ai/host:*` — mcp-pagination,
-// content-editor-dispatch, drupal-mcp) plus the connector-authored
+// drupal-mcp) plus the connector-authored
 // `nango-system` surface. Every adapter member resolves its host service
 // LAZILY at call time, so activation order against the host's boot imports
 // never matters.
@@ -44,9 +44,6 @@ const PACKAGE_NAME = "@cinatra-ai/drupal-mcp-connector";
 type HostMcpPaginationShape = {
   decodeCursor: DrupalConnectorDeps["decodeCursor"];
   buildListPage: DrupalConnectorDeps["buildListPage"];
-};
-type HostContentEditorDispatchShape = {
-  dispatch: DrupalConnectorDeps["dispatchContentEditor"];
 };
 type HostDrupalMcpShape = {
   listInstances: DrupalConnectorDeps["listMcpInstances"];
@@ -113,8 +110,6 @@ function nangoSystem(ctx: ExtensionHostContext): NangoSystemSurface {
  * resolution (probe-safe). */
 function buildHostBoundDeps(ctx: ExtensionHostContext): DrupalConnectorDeps {
   const pagination = () => hostService<HostMcpPaginationShape>(ctx, "@cinatra-ai/host:mcp-pagination");
-  const contentEditor = () =>
-    hostService<HostContentEditorDispatchShape>(ctx, "@cinatra-ai/host:content-editor-dispatch");
   const drupalMcp = () => hostService<HostDrupalMcpShape>(ctx, "@cinatra-ai/host:drupal-mcp");
   // cinatra#409 — resolved lazily at call time; fail-loud if the host did not
   // publish it (an old host) so the writer denies rather than writes unguarded.
@@ -125,7 +120,6 @@ function buildHostBoundDeps(ctx: ExtensionHostContext): DrupalConnectorDeps {
     decodeCursor: (cursor) => pagination().decodeCursor(cursor),
     buildListPage: <T,>(items: T[], total: number, offset: number, limit: number) =>
       pagination().buildListPage(items, total, offset, limit),
-    dispatchContentEditor: (input) => contentEditor().dispatch(input),
     buildNangoBearerHeader: (input) => nango().buildBearerAuthHeaderFromNango(input),
     listMcpInstances: () => drupalMcp().listInstances(),
     // Resolve lazily. The listing tool propagates failures and the toolbox

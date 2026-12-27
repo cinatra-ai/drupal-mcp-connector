@@ -69,7 +69,6 @@ import {
   nodeCreateDraftSchema,
   nodePublishSchema,
   nodeReadForEditSchema,
-  drupalContentEditorRunSchema,
 } from "./handlers";
 
 // ---------------------------------------------------------------------------
@@ -116,11 +115,6 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Publish a draft Drupal node. Converts nodeId string to integer nid and calls mcp_publish_content with publish:true. With expectedBinding from drupal_node_read_for_edit it publishes the unpublished page through the Cinatra module only if the page is unchanged since that read (a changed page is refused with node_changed); with fields as well it writes them and publishes in one save.",
     inputSchema: nodePublishSchema,
-  },
-  drupal_content_editor_run: {
-    description:
-      "Edit a Drupal node using natural language instructions. Dispatches to the drupal-content-editor WayFlow agent which handles the draft-revision workflow automatically. Returns { nodeId, changes: [{ field, before, after }] } or { result: <text> } if the agent's reply isn't JSON. Requires the wayflow-drupal-content-editor container to be running (docker compose --profile drupal up).",
-    inputSchema: drupalContentEditorRunSchema,
   },
 };
 
@@ -216,14 +210,6 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
   const handlers = createDrupalPrimitiveHandlers();
 
   for (const [name, handler] of Object.entries(handlers)) {
-    // cinatra#246: NEVER expose the content-editor RELAY as an MCP tool. It is
-    // a dispatch primitive (it sends an A2A task to the drupal-content-editor
-    // agent), not a CMS read/write capability. When the leaf agent has the
-    // cinatra MCP server injected it would otherwise see `drupal_content_editor_run`
-    // in tools/list and call it — re-dispatching itself (observed: recursive
-    // mcp_call -> 504). The host relays to the agent directly via
-    // dispatchContentEditorViaA2A; this name must not be a model-visible tool.
-    if (name === "drupal_content_editor_run") continue;
     const meta =
       TOOL_META[name] ?? {
         description: name,

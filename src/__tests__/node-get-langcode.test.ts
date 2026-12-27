@@ -21,7 +21,6 @@ function deps() {
   registerDrupalConnector({
     decodeCursor: () => 0,
     buildListPage: (items, total) => ({ items, total }),
-    dispatchContentEditor: async () => "{}",
     buildNangoBearerHeader: async () => ({ Authorization: "Bearer unit" }),
     listMcpInstances: () => [instance],
     probeMcp: async () => "registered",

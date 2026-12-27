@@ -57,13 +57,9 @@ describe("package version when drupal_node_read_for_edit is registered (cinatra#
   });
 });
 
-// cinatra#246 regression guard. The content-editor RELAY (`drupal_content_editor_run`)
-// must NOT be registered as a self-MCP tool: when the drupal-content-editor
-// agent has the cinatra MCP server injected, a visible dispatcher tool let the
-// model call it and re-dispatch itself (observed recursive mcp_call -> 504).
-// The host relays to the agent directly via dispatchContentEditorViaA2A; the
-// relay handler still exists in the map but must never reach tools/list.
-describe("registerDrupalPrimitives — relay is NOT a model-visible MCP tool (cinatra#246)", () => {
+// The connector starts no agent (cinatra#4530), so it offers no tool that does.
+// `drupal_content_editor_run` was such a tool.
+describe("registerDrupalPrimitives: no tool starts an agent", () => {
   it("registers the real read/write primitives but OMITS drupal_content_editor_run", () => {
     const registered: string[] = [];
     const server = {

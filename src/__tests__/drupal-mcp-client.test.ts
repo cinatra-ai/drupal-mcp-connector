@@ -71,7 +71,6 @@ describe("callDrupalMcp", () => {
         total,
         nextCursor: offset + limit < total ? String(offset + limit) : undefined,
       }),
-      dispatchContentEditor: vi.fn(async () => ""),
       buildNangoBearerHeader,
       // External-MCP toolbox surfaces (unused by this suite's code paths).
       listMcpInstances: () => [],

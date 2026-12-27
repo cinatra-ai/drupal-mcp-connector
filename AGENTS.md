@@ -4,7 +4,7 @@ Package-specific guidance for `@cinatra-ai/drupal-connector`. Read alongside the
 
 ## Package role
 
-Exposes 9 MCP primitives that proxy to the `drupal/mcp_tools` Streamable HTTP endpoint (`/_mcp_tools`) on each configured Drupal site (plus an A2A blocking dispatch primitive `drupal_content_editor_run`). Also provides the `DrupalSettingsPage` RSC for `/configuration/llm/drupal` and wires into `src/lib/mcp-server.ts` via `createDrupalModule()`.
+Exposes 8 MCP primitives that proxy to the `drupal/mcp_tools` Streamable HTTP endpoint (`/_mcp_tools`) on each configured Drupal site. Also provides the `DrupalSettingsPage` RSC for `/configuration/llm/drupal` and wires into `src/lib/mcp-server.ts` via `createDrupalModule()`.
 
 ## Primitive names and tool name mapping
 
@@ -20,7 +20,6 @@ The Cinatra primitive names (what the LLM calls) map to `drupal/mcp_tools` tool 
 | `drupal_node_create_draft_revision` | `cinatra_read_protected_revision` + `cinatra_write_protected_draft` in the existing Cinatra module | SAME nodeId + fields + optional exact language; atomic draft and independent exact-revision readback. With `expectedBinding` the writer gets the binding's values |
 | `drupal_node_list` | `mcp_tools_get_recent_content` | Returns `{ total, sorted_by, content: [...] }`; the handler unwraps the `content` array. Declares `outward: "none"`: it only reads. Asks the host first whether the person may use the site. |
 | `drupal_node_publish` | `mcp_publish_content`; with `expectedBinding`: `cinatra_publish_unpublished`, or with `fields` as well `cinatra_read_protected_revision` + `cinatra_write_unpublished` with `publish: true` | `nid` sent as a string + `publish: true` |
-| `drupal_content_editor_run` | — | A2A blocking dispatch to `wayflow-drupal-content-editor` (port 3020). Not an `mcp_tools` call |
 
 Tool names were discovered by inspecting a live Drupal 11 + `drupal/mcp_tools ^1.0@beta` instance in 2026-04. The live instance exposed 29 tools.
 
@@ -136,7 +135,6 @@ Aliases:
 - `server-only` → monorepo `tests/__stubs__/server-only.ts`
 - `@cinatra-ai/a2a` → monorepo `tests/__stubs__/cinatra-a2a.ts` (avoids Drizzle/DB deps)
 - `@cinatra-ai/drupal-mcp-connector/mcp-handlers` → `src/mcp/handlers.ts`
-- `@cinatra-ai/drupal-mcp-connector/widget-chat-tool` → `src/widget-chat-tool.ts`
 - `@/` → monorepo `src/`
 
 Run from this package's directory inside the monorepo:
@@ -145,7 +143,7 @@ Run from this package's directory inside the monorepo:
 cd extensions/cinatra-ai/drupal-mcp-connector && pnpm vitest run --no-coverage
 ```
 
-Avoid hard-coding a per-file or total test count here because it drifts as tests change. The E2E-05 named contract test in `handlers.test.ts` locks the `drupalUrl` fallback (`DRUPAL_CONTENT_EDITOR_A2A_URL` unset → `http://localhost:3020`).
+Avoid hard-coding a per-file or total test count here because it drifts as tests change.
 
 ## Adding new primitives
 
@@ -189,12 +187,6 @@ The same threat class on the WordPress side is closed by:
 - `wordpress_post_update`: typed schema with `content/excerpt: z.string().min(1).optional()` plus a `.refine` requiring at least one editable field, plus a runtime allowlist in `updateWordPressPost`.
 - `wordpress_post_update_meta`: a runtime strip filter plus the same all-empty throw guard mirroring the Drupal pattern.
 
-## Widget chat tool factory
-
-`src/widget-chat-tool.ts` exports `createDrupalWidgetChatTool({ context })`:
-
-- Wrapped as an `LlmFunctionTool` and passed to `stream` in `src/app/api/agents/[agentSlug]/stream/route.ts`.
-- Security: `instanceId` and `nodeId` are **forcibly overridden** from the server-trusted request context inside `execute()` — any LLM-supplied identity values are dropped. The tool schema only exposes `instructions`.
-- Calls `drupal_content_editor_run` in-process (not via MCP network round-trip).
+## Widget chat skill
 
 The widget-chat skill lives in the `@cinatra-ai/drupal-widget-chat-skill` extension at `extensions/cinatra-ai/drupal-widget-chat-skill/skills/drupal-widget-chat/SKILL.md` with catalog id `@cinatra-ai/drupal-widget-chat-skill:drupal-widget-chat`. This connector reaches it through the declared runtime dependency edge in `package.json`; it ships no bundle of its own, and `cinatra.widgetStream.skillCapability` names the `widget-chat.drupal-content-editor` capability that the skill package provides.
