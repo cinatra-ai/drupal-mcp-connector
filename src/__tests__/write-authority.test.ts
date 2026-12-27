@@ -19,9 +19,10 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../lib/drupal-mcp-client", () => ({
   callDrupalMcp: vi.fn(),
+  listDrupalMcpToolNames: vi.fn(),
 }));
 
-import { callDrupalMcp } from "../lib/drupal-mcp-client";
+import { callDrupalMcp, listDrupalMcpToolNames } from "../lib/drupal-mcp-client";
 import { createDrupalPrimitiveHandlers } from "@cinatra-ai/drupal-mcp-connector/mcp-handlers";
 import {
   registerDrupalConnector,
@@ -83,7 +84,7 @@ function registerDepsStub(over?: {
   registerDrupalConnector(base);
 }
 
-describe("cinatra#409 — per-user write authorization in the Drupal MCP write handlers", () => {
+describe("Drupal site authorization", () => {
   let handlers: ReturnType<typeof createDrupalPrimitiveHandlers>;
 
   beforeEach(() => {
@@ -93,6 +94,7 @@ describe("cinatra#409 — per-user write authorization in the Drupal MCP write h
     requireInstanceWriteAuthorityMock.mockReset();
     requireInstanceWriteAuthorityMock.mockResolvedValue(undefined);
     vi.mocked(callDrupalMcp).mockReset();
+    vi.mocked(listDrupalMcpToolNames).mockReset();
     vi.mocked(callDrupalMcp).mockImplementation(async (_instance, tool) => tool === "mcp_jsonapi_list_entities" ? { items: [{ id: 5, bundle: "article", status: false, fields: { nid: 5, title: "Old" } }] } : { ok: true });
     registerDepsStub();
   });
@@ -234,69 +236,54 @@ describe("cinatra#409 — per-user write authorization in the Drupal MCP write h
     expect(callDrupalMcp).not.toHaveBeenCalled();
   });
 
-  // ---- READS are unchanged: no authority gate on the read path ----
-  it("READS (drupal_node_list, drupal_status, drupal_instances_list) do NOT invoke the write-authority gate", async () => {
-    // status
-    await (handlers as any).drupal_status({
-      primitiveName: "drupal_status",
-      input: {},
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    // instances_list
-    await (handlers as any).drupal_instances_list({
-      primitiveName: "drupal_instances_list",
-      input: {},
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    // node_list
-    vi.mocked(callDrupalMcp).mockResolvedValueOnce({ content: [] });
-    await (handlers as any).drupal_node_list({
-      primitiveName: "drupal_node_list",
-      input: { instanceId: "site-A" },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    // node_get — MCP-primary read (mcp_jsonapi_list_entities; the field-level-diff
-    // read, cinatra#1214 S2). Stub the MCP client to return one matching node so
-    // the read resolves without the summary fallback. This is a READ, so the
-    // write gate must NOT fire.
-    vi.mocked(callDrupalMcp).mockResolvedValueOnce({
-      items: [
-        {
-          entity_type: "node",
-          bundle: "article",
-          id: 5,
-          uuid: "uuid-5",
-          label: "T",
-          status: true,
-          fields: { title: "T", body: "B", nid: 5 },
-        },
-      ],
-      total: 1,
-    });
-    await (handlers as any).drupal_node_get({
-      primitiveName: "drupal_node_get",
-      input: { instanceId: "site-A", nodeId: "5" },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
+  it("drupal_status skips the site check", async () => {
+    await (handlers as any).drupal_status({ input: {} });
     expect(requireInstanceWriteAuthorityMock).not.toHaveBeenCalled();
   });
 
-  // ---- A DENY on the read path's instance does NOT block the read (reads are
-  //      gated by membership at the boundary, not per-user write entitlement) ----
-  it("drupal_node_list still works even when the write-authority gate would deny (reads bypass the write gate)", async () => {
-    requireInstanceWriteAuthorityMock.mockRejectedValue(new Error("write denied"));
-    vi.mocked(callDrupalMcp).mockResolvedValueOnce({ content: [{ id: "1" }] });
-    const result = await (handlers as any).drupal_node_list({
-      primitiveName: "drupal_node_list",
-      input: { instanceId: "site-A" },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
+  for (const [primitive, args] of [
+    ["drupal_node_get", { nodeId: "5" }],
+    ["drupal_node_list", {}],
+    ["drupal_node_read_for_edit", { nid: "5" }],
+  ] as const) {
+    const read = () => (handlers as any)[primitive]({
+      primitiveName: primitive, input: { instanceId: "site-A", ...args }, actor: {}, mode: "agentic",
     });
-    expect(result).toMatchObject({ items: [{ id: "1" }] });
-    expect(requireInstanceWriteAuthorityMock).not.toHaveBeenCalled();
-  });
+
+    // The successful edit read uses the module fixture in write-if-unchanged.test.ts.
+    if (primitive !== "drupal_node_read_for_edit") {
+      it(`${primitive} checks access before reading the site`, async () => {
+        if (primitive === "drupal_node_list") {
+          vi.mocked(callDrupalMcp).mockResolvedValueOnce({ content: [{ id: 5 }] });
+        }
+        const result = await read();
+        expect(requireInstanceWriteAuthorityMock.mock.calls).toEqual([
+          [{ instanceId: "site-A", primitiveName: primitive }],
+        ]);
+        expect(requireInstanceWriteAuthorityMock).toHaveBeenCalledBefore(vi.mocked(callDrupalMcp));
+        expect(listDrupalMcpToolNames).not.toHaveBeenCalled();
+        expect(result).toMatchObject(primitive === "drupal_node_list" ? { items: [{ id: 5 }] } : { title: "Old" });
+      });
+    }
+
+    it(`${primitive} propagates the host refusal without contacting Drupal`, async () => {
+      const refusal = new Error("Site access denied");
+      requireInstanceWriteAuthorityMock.mockRejectedValueOnce(refusal);
+      await expect(read()).rejects.toBe(refusal);
+      expect(callDrupalMcp).not.toHaveBeenCalled();
+      expect(listDrupalMcpToolNames).not.toHaveBeenCalled();
+    });
+
+    for (const [kind, override] of [
+      ["absent", { omitGate: true }],
+      ["not callable", { requireInstanceWriteAuthority: false }],
+    ] as const) {
+      it(`${primitive} refuses when the site check is ${kind}`, async () => {
+        registerDepsStub(override);
+        await expect(read()).rejects.toThrow(`Drupal read "${primitive}" denied: the per-user authorization check is unavailable.`);
+        expect(callDrupalMcp).not.toHaveBeenCalled();
+        expect(listDrupalMcpToolNames).not.toHaveBeenCalled();
+      });
+    }
+  }
 });

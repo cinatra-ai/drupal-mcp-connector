@@ -141,8 +141,8 @@ const OUTWARD = { outward: {} };
 // cinatra#4515: `drupal_node_get` and `drupal_node_list` state the opposite,
 // `outward: "none"`: they only read pages from the site and change nothing,
 // there or in this instance. `drupal_status` and `drupal_instances_list` state
-// it too: they read this instance's own instance rows (the credential binding
-// is redacted) and make no call to a site. The statement lets the host tell
+// it too. Status reads local configuration and the list returns public fields
+// for authorized sites. Neither contacts a site. The statement lets the host tell
 // "does not act outward" from "nothing stated". It is a statement, not a
 // permission: the host still decides the tool by its own rules. A host older
 // than SDK ABI 2.9.0 cannot read the value and holds the tool during an agent
@@ -243,14 +243,8 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
         const result = await handler({
           primitiveName: name,
           input,
-          // cinatra#409: this synthetic literal is NO LONGER an authorization
-          // input. Write authz is enforced inside the handler via the host dep
-          // `requireInstanceWriteAuthority`, which derives the trusted user
-          // actor host-side from the active MCP request frame
-          // (mcpRequestContextStorage) — NEVER from this field or from tool
-          // input. `request.actor` is typed `unknown` by the SDK and is kept
-          // here only to satisfy the ExtensionPrimitiveRequest shape; nothing
-          // in the handlers reads it for an authorization decision.
+          // The SDK requires this field. For node access and instance listing
+          // the host derives the person from the active request context.
           actor: { actorType: "model", source: "agent" },
           mode: "agentic",
         });

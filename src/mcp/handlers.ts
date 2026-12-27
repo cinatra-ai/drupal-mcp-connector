@@ -24,7 +24,7 @@ import {
 // reads — `@/lib/drupal-api` stays host-side, cinatra#172 Stage H2) are
 // resolved via DI so this package carries no non-SDK `@cinatra-ai/*` code
 // dependency and no `@/` host-internal edge.
-import { getDrupalDeps, listMcpInstancesSorted } from "../deps";
+import { getDrupalDeps, listMcpInstancesSorted, sortMcpInstances } from "../deps";
 import type {
   DrupalMcpInstance,
   DrupalMcpPublicInstance,
@@ -175,24 +175,16 @@ async function resolveInstance(instanceId: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-user / per-connector-instance write authorization (cinatra#409).
-//
-// EVERY write primitive calls this AFTER resolving the instance and BEFORE
-// dispatching the write to callDrupalMcp. The host dep derives the trusted user
-// actor from the active MCP request frame (NEVER from connector tool input),
-// denies a null actor (no userId+orgId), and enforces the user's per-instance
-// `use` entitlement via requireConnectorAuthority — throwing on deny.
-//
-// FAIL-CLOSED: the registry passes only an SDK-shape `actor` literal that is NO
-// LONGER an authz input (the SDK types `request.actor` as `unknown`). If the
-// host is old / skewed and the dep is unbound (or not a function), this guard
-// THROWS rather than letting the write proceed under a synthetic/anonymous
-// actor — the write path is deny-by-default when authorization cannot run.
-async function requireWriteAuthority(instanceId: string, primitiveName: string): Promise<void> {
-  const deps = getDrupalDeps();
-  const gate = deps.requireInstanceWriteAuthority;
+// The host checks the requesting person's right to use the resolved site
+// before any node read or write. The host takes the person from the active MCP
+// request, never from tool input or `request.actor`, and rejects a denied
+// request. The operation only selects the error text.
+async function requireSiteAuthority(instanceId: string, primitiveName: string, operation: "read" | "write"): Promise<void> {
+  const gate = getDrupalDeps().requireInstanceWriteAuthority;
   if (typeof gate !== "function") {
-    // Unbound on an old/partial host: deny — never write without the gate.
+    if (operation === "read") {
+      throw new Error(`Drupal read "${primitiveName}" denied: the per-user authorization check is unavailable.`);
+    }
     throw new Error(
       `Drupal write "${primitiveName}" denied: per-user write-authority gate is unavailable ` +
         "(host requireInstanceWriteAuthority unbound). Refusing to write without authorization.",
@@ -556,7 +548,7 @@ async function boundInstanceAndAuthority(binding: EditBinding | undefined, insta
   // listDrupalMcpToolNames take it from `instance.siteUrl`).
   if (binding) checkBindingTarget(binding, instance);
   try {
-    await requireWriteAuthority(instanceId, primitiveName);
+    await requireSiteAuthority(instanceId, primitiveName, "write");
   } catch (error) {
     throw exitError(binding, REFUSAL.authorityDenied, error as Error);
   }
@@ -656,15 +648,17 @@ export function createDrupalPrimitiveHandlers() {
     },
 
     drupal_instances_list: async (_request: ExtensionPrimitiveRequest<unknown>) => {
-      // Redact the Nango credential binding at the read boundary: the LLM tool
-      // caller receives only id/name/siteUrl/timestamps, never
-      // nangoConnectionId/providerConfigKey (see toPublicInstance).
-      return listMcpInstancesSorted().map(toPublicInstance);
+      const listAuthorized = getDrupalDeps().listAuthorizedMcpInstances;
+      if (typeof listAuthorized !== "function") {
+        throw new Error('Drupal read "drupal_instances_list" denied: the per-user authorization check is unavailable.');
+      }
+      return sortMcpInstances(await listAuthorized()).map(toPublicInstance);
     },
 
     drupal_node_get: async (request: ExtensionPrimitiveRequest<unknown>) => {
       const input = nodeGetSchema.parse(request.input);
       const instance = await resolveInstance(input.instanceId);
+      await requireSiteAuthority(input.instanceId, "drupal_node_get", "read");
       const nid = parseInt(input.nodeId, 10);
       // Validation must throw BEFORE any read so a bad nodeId never silently
       // falls back to a summary lookup (codex must-fix).
@@ -735,6 +729,7 @@ export function createDrupalPrimitiveHandlers() {
       // The row is resolved once: its target goes into the binding and its
       // site URL serves every call of this read.
       const instance = await resolveInstance(input.instanceId);
+      await requireSiteAuthority(input.instanceId, "drupal_node_read_for_edit", "read");
       const target = bindingTarget(instance);
       if (target === null) throw new Error("The Drupal instance's site URL is not an http(s) URL.");
       const call = await moduleTools(instance, "read", undefined);
@@ -999,6 +994,7 @@ export function createDrupalPrimitiveHandlers() {
     drupal_node_list: async (request: ExtensionPrimitiveRequest<unknown>) => {
       const input = nodeListSchema.parse(request.input);
       const instance = await resolveInstance(input.instanceId);
+      await requireSiteAuthority(input.instanceId, "drupal_node_list", "read");
       const offset = getDrupalDeps().decodeCursor(input.cursor);
       const limit = input.limit ?? 20;
       const args: Record<string, unknown> = { limit, offset };
