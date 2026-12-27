@@ -179,6 +179,9 @@ export type DrupalApiStatus = {
  * `SaveDrupalInstanceInput` — key REQUIRED for new instances, optional on
  * edit/rotation; the host validates). */
 export type DrupalSaveInstanceInput = {
+  settingsPage?: true;
+  orgId?: string;
+  runBy?: string;
   id?: string;
   name: string;
   siteUrl: string;

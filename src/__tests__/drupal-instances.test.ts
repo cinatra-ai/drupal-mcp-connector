@@ -5,7 +5,7 @@
 // instance-connection-gate slice / warn sink). Behavior byte-equivalence is the
 // contract: every assertion below matches the core suite; the additions at the
 // bottom cover the capability-boundary seams that replaced in-repo imports
-// (trusted-session binding fold, warn routing).
+// (caller-supplied binding, warn routing).
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
@@ -295,7 +295,7 @@ describe("saveDrupalInstance credential persistence", () => {
     ).rejects.toThrow(/at least 8 chars/);
   });
 
-  it("captures the {orgId, runBy} binding from the host trusted-session source when the caller passes none (null folds to no-binding)", async () => {
+  it("leaves a new site unbound when the caller supplies no binding", async () => {
     h.gate.resolveTrustedSessionBinding.mockResolvedValueOnce({ orgId: "org-7", runBy: "user-7" });
     h.nango.getNangoCredentials.mockResolvedValueOnce({ apiKey: KEY } as never);
 
@@ -305,12 +305,12 @@ describe("saveDrupalInstance credential persistence", () => {
       mcpApiKey: KEY,
     });
 
-    expect(h.gate.resolveTrustedSessionBinding).toHaveBeenCalledTimes(1);
+    expect(h.gate.resolveTrustedSessionBinding).not.toHaveBeenCalled();
     expect(h.gate.enforceInstanceConnectionUse).toHaveBeenCalledWith(
-      expect.objectContaining({ binding: { orgId: "org-7", runBy: "user-7" } }),
+      expect.objectContaining({ binding: undefined }),
     );
-    expect(result.orgId).toBe("org-7");
-    expect(result.runBy).toBe("user-7");
+    expect(result.orgId).toBeUndefined();
+    expect(result.runBy).toBeUndefined();
   });
 
   it("edit-without-session PRESERVES the row's existing binding (a null session never overwrites with undefined)", async () => {
@@ -334,10 +334,12 @@ describe("saveDrupalInstance credential persistence", () => {
     const result = await h.client.saveDrupalInstance({
       id: existingId,
       name: "New name",
+      orgId: undefined,
+      runBy: undefined,
       siteUrl: "https://old.example.com",
     });
 
-    expect(h.gate.resolveTrustedSessionBinding).toHaveBeenCalledTimes(1);
+    expect(h.gate.resolveTrustedSessionBinding).not.toHaveBeenCalled();
     expect(result.orgId).toBe("org-existing");
     expect(result.runBy).toBe("user-existing");
   });

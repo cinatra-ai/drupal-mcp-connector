@@ -21,9 +21,8 @@
 //   - `@/lib/instance-connection-actor`  → the host
 //     `@cinatra-ai/host:instance-connection-gate` service (cinatra#1077):
 //     `enforceInstanceConnectionUse` (throws on deny — fail-closed, identical
-//     propagation) and `resolveTrustedSessionBinding` (the sanctioned
-//     fresh-binding source; same never-throws / both-ids-or-nothing semantics
-//     as the former in-repo `resolveActorBindingFromSession`).
+//     propagation). The settings page resolves the trusted session binding
+//     through the same gate and passes both ids or neither.
 //   - `console.warn`                     → the injected `warn` (bound to the
 //     ambient `ctx.logger.warn` #981 channel in register.ts); message text —
 //     including the `[drupal-api]` label — is kept EXACTLY for log parity.
@@ -103,16 +102,11 @@ export type SaveDrupalInstanceInput = {
    */
   mcpApiKey?: string;
   /**
-   * Multi-tenant install→org binding (cinatra#274). The Drupal save action is
-   * a manage-gated "use server" action with no session object of its own — so
-   * these fields are OPTIONAL. When the caller does not pass them,
-   * `saveDrupalInstance` captures the configuring admin's {orgId, runBy} from
-   * the current request session via the host instance-connection-gate's
-   * `resolveTrustedSessionBinding` (the only sanctioned fresh-binding source),
-   * and leaves the binding untouched when there is no session (e.g. local-dev
-   * / dev-auto-setup). Preserved on edit-without-binding; never overwritten
-   * with undefined.
+   * The settings page checks the site against the same session binding it
+   * supplies here. Dev setup supplies the boot's owner on every boot.
+   * Without a complete pair an edit keeps the stored binding.
    */
+  settingsPage?: true;
   orgId?: string;
   runBy?: string;
 };
@@ -136,7 +130,7 @@ export type DrupalNangoSurfaceSlice = Pick<
  * outcome records only. */
 export type DrupalConnectionGateSlice = Pick<
   HostInstanceConnectionGateService,
-  "enforceInstanceConnectionUse" | "resolveTrustedSessionBinding"
+  "enforceInstanceConnectionUse"
 >;
 
 /**
@@ -193,7 +187,7 @@ function trimTrailingSlashesLinear(input: string): string {
 }
 
 /**
- * One binding field of a dev persist input (drupal-mcp-connector#101), as a
+ * One binding field of a save or dev persist input (drupal-mcp-connector#101), as a
  * trimmed string, read ONLY from the input's own data property. An inherited
  * field (for example one on Object.prototype), an accessor (its getter is
  * never called) or a non-string value counts as absent (""). An older host
@@ -270,29 +264,13 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     } satisfies DrupalAPISettings;
   }
 
-  /**
-   * Capture the {orgId, runBy} install→org binding (cinatra#274) from the
-   * current request's admin session through the host instance-connection-gate's
-   * `resolveTrustedSessionBinding` — the only sanctioned FRESH-binding source
-   * (validated session, never request input).
-   *
-   * - Returns `undefined` (no binding) unless BOTH the active organization id
-   *   and the user id resolve — never half a binding (the host member returns
-   *   null rather than half a binding; folded to undefined here to preserve the
-   *   former in-repo return shape).
-   * - NEVER throws or redirects on a session-less call path (local-dev /
-   *   dev-auto-setup, or a request with no cookies): the host member is
-   *   read-only and never throws, so the row keeps whatever binding it already
-   *   had and the resolver falls back to single-tenant identity. It does not
-   *   gate the save (the connector's `requireExtensionAction("manage")` already
-   *   did). A MISSING gate capability, by contrast, fails loud through
-   *   `deps.connectionGate()` — a host boot-wiring violation, never a silent
-   *   fallback.
-   */
-  async function resolveActorBindingFromSession(): Promise<
-    { orgId: string; runBy: string } | undefined
-  > {
-    return (await deps.connectionGate().resolveTrustedSessionBinding()) ?? undefined;
+  // Serialize whole saves and deletes on this client. Separate server processes
+  // have independent queues. A failure goes back to its caller only.
+  let pending = Promise.resolve();
+  function enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = pending.then(operation);
+    pending = result.then(() => undefined, () => undefined);
+    return result;
   }
 
   /**
@@ -314,10 +292,24 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     if (!trimmedName) throw new Error("Instance name is required.");
     if (!normalizedUrl) throw new Error("Site URL is required.");
 
-    const current = getDrupalAPISettings();
-    const existing = input.id ? current.instances.find((i) => i.id === input.id) : null;
+    // Check before touching the connection and again on the copy we write.
+    // Dev setup rebinds an existing site to this boot's owner (#101).
+    function findExisting(settings: DrupalAPISettings) {
+      if (!input.id) return;
+      const row = settings.instances.find((instance) => instance.id === input.id);
+      if (!row || (input.settingsPage && row.orgId && row.orgId !== sessionBinding?.orgId)) {
+        throw new Error("This Drupal site was not found in your organization.");
+      }
+      return row;
+    }
 
-    const isNewInstance = !existing;
+    // The caller's complete pair seeds the connection identity and gates the
+    // readback (cinatra#967). A new site without a pair has no binding.
+    const orgId = ownStringField(input, "orgId");
+    const runBy = ownStringField(input, "runBy");
+    const sessionBinding = orgId && runBy ? { orgId, runBy } : undefined;
+    const initial = findExisting(getDrupalAPISettings());
+    const isNewInstance = !initial;
     if (isNewInstance && (!trimmedKey || trimmedKey.length < 8)) {
       throw new Error("MCP API key is required (min 8 chars).");
     }
@@ -331,24 +323,11 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       );
     }
 
-    const id = existing?.id ?? randomUUID();
+    const id = initial?.id ?? randomUUID();
     const providerConfigKey = deps.nango().providerConfigKeys.drupal;
     const connectionId = id; // per-instance UUID
 
     const now = new Date().toISOString();
-
-    // Multi-tenant install→org binding (cinatra#274). Prefer an explicitly
-    // supplied {orgId, runBy}; otherwise capture it from the configuring
-    // admin's session via the host gate. Resolved BEFORE the Nango readback
-    // below so the same binding both seeds the connection's identity row
-    // (cinatra#967) and gates the readback as the configuring admin. A
-    // resolved binding never overwrites an existing one with undefined
-    // (edit-without-session preserves the prior binding); a brand-new row with
-    // no session simply has no binding (resolver falls back to single-tenant).
-    const sessionBinding =
-      input.orgId?.trim() && input.runBy?.trim()
-        ? { orgId: input.orgId.trim(), runBy: input.runBy.trim() }
-        : await resolveActorBindingFromSession();
 
     // When a key is provided (new instance OR rotation), run the full
     // ensure → import → readback flow. Otherwise (edit without key),
@@ -390,6 +369,8 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       }
     }
 
+    const current = getDrupalAPISettings();
+    const existing = findExisting(current);
     const nextOrgId = sessionBinding?.orgId ?? existing?.orgId;
     const nextRunBy = sessionBinding?.runBy ?? existing?.runBy;
 
@@ -602,9 +583,9 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
 
   return {
     getDrupalAPISettings,
-    saveDrupalInstance,
+    saveDrupalInstance: (input) => enqueue(() => saveDrupalInstance(input)),
     persistLocalDevDrupalInstanceUnvalidated,
-    deleteDrupalInstance,
+    deleteDrupalInstance: (id) => enqueue(() => deleteDrupalInstance(id)),
     listDrupalInstances,
     getDrupalAPIStatus,
   };

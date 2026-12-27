@@ -113,8 +113,10 @@ function nangoSystem(ctx: ExtensionHostContext): NangoSystemSurface {
   return surface;
 }
 
-function connectionGate(ctx: ExtensionHostContext): DrupalConnectionGateSlice {
-  return hostService<DrupalConnectionGateSlice>(ctx, "@cinatra-ai/host:instance-connection-gate");
+type ConnectionGate = DrupalConnectionGateSlice & Pick<DrupalConnectorDeps, "resolveTrustedSessionBinding">;
+
+function connectionGate(ctx: ExtensionHostContext): ConnectionGate {
+  return hostService<ConnectionGate>(ctx, "@cinatra-ai/host:instance-connection-gate");
 }
 
 /** Build the host-bound deps from the per-concern host services. Every member

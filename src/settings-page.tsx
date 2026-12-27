@@ -44,23 +44,30 @@ export const metadata: Metadata = { title: "Drupal | Cinatra" };
  * the host reports it, is the one stored on the site. A site without a stored
  * organization needs only the manage right. A site of another organization and an
  * unknown id get the same answer. */
-async function requireSiteOrganization(id: string): Promise<void> {
+async function requireSiteOrganization(id: string | undefined, action: "save" | "delete") {
   const deps = getDrupalDeps();
-  const site = deps.listMcpInstances().find((instance) => instance.id === id);
-  if (!site || (site.orgId && (await deps.resolveTrustedSessionBinding())?.orgId !== site.orgId)) {
+  const site = id ? deps.listMcpInstances().find((instance) => instance.id === id) : undefined;
+  const binding = action === "save" || site?.orgId ? await deps.resolveTrustedSessionBinding() : null;
+  if (id && (!site || (site.orgId && binding?.orgId !== site.orgId))) {
     throw new Error("This Drupal site was not found in your organization.");
   }
+  return binding;
 }
 
 async function saveInstanceAction(formData: FormData): Promise<void> {
   "use server";
   await requireExtensionAction("@cinatra-ai/drupal-mcp-connector", "manage");
   const id = (formData.get("id") as string | null) || undefined;
-  if (id) await requireSiteOrganization(id);
+  const binding = await requireSiteOrganization(id, "save");
   const name = (formData.get("name") as string) ?? "";
   const siteUrl = (formData.get("siteUrl") as string) ?? "";
   const mcpApiKey = (formData.get("mcpApiKey") as string) ?? "";
-  await getDrupalDeps().saveInstance({ id, name, siteUrl, mcpApiKey });
+  await getDrupalDeps().saveInstance({
+    id, name, siteUrl, mcpApiKey,
+    settingsPage: true,
+    orgId: binding?.orgId,
+    runBy: binding?.runBy,
+  });
   revalidatePath("/connectors/cinatra-ai/drupal-mcp-connector/setup");
 }
 
@@ -69,7 +76,7 @@ async function deleteInstanceAction(formData: FormData): Promise<void> {
   await requireExtensionAction("@cinatra-ai/drupal-mcp-connector", "manage");
   const id = (formData.get("id") as string) ?? "";
   if (!id) return;
-  await requireSiteOrganization(id);
+  await requireSiteOrganization(id, "delete");
   await getDrupalDeps().deleteInstance(id);
   revalidatePath("/connectors/cinatra-ai/drupal-mcp-connector/setup");
 }
