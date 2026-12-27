@@ -155,10 +155,39 @@ describe("an endpoint that serves only the Cinatra module tools", () => {
     expect(tools()).toContain(GENERIC_LIST);
   });
 
+  it.each([
+    { reason: "no items", body: [], answer: { body: "", summary: "" } },
+    { reason: "an empty text", body: [{ value: "", summary: "" }], answer: { body: "", summary: "" } },
+    { reason: "no stored summary", body: [{ value: "A", summary: null }], answer: { body: "A", summary: "" } },
+    { reason: "no summary in the answer", body: [{ value: "A" }], answer: { body: "A" } },
+    { reason: "two items", body: [{ value: "A", summary: "S" }, { value: "B" }], answer: {} },
+    { reason: "a null value", body: [{ value: null }], answer: {} },
+  ])("drupal_node_get handles a module body with $reason", async ({ body, answer }) => {
+    readerResult((result, args) => args.language
+      ? { ...result, fields: { title: live.title, body } }
+      : result);
+    const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never);
+    expect(node).toMatchObject({ title: "Live title" });
+    expect(Object.fromEntries(Object.entries(node as object).filter(([key]) => key === "body" || key === "summary"))).toStrictEqual(answer);
+  });
+
+  it("drupal_node_get does not answer another field named summary as the summary of the body", async () => {
+    readerResult((result, args) => ({
+      ...result,
+      available_fields: ["body", "summary", "title"],
+      ...(args.language ? { fields: { title: live.title, body: [{ value: "A" }], summary: [{ value: "Other text" }] } } : {}),
+    }));
+    const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never);
+    expect(node).toMatchObject({ body: "A" });
+    expect(node).not.toHaveProperty("summary");
+  });
+
   it("skips the language-bound read when title is the only editable field", async () => {
     readerResult((result) => ({ ...result, available_fields: ["title"] }));
     const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never) as Record<string, unknown>;
-    expect(node).toMatchObject({ id: "7", nid: 7, uuid: "uuid-7", langcode: "de", status: true, title: "Live title", body: "", summary: "" });
+    expect(node).toMatchObject({ id: "7", nid: 7, uuid: "uuid-7", langcode: "de", status: true, title: "Live title" });
+    expect(node).not.toHaveProperty("body");
+    expect(node).not.toHaveProperty("summary");
     expect(readerCalls().map((c) => c[2])).toEqual([{ nid: 7, fields: ["title"] }]);
     expect(tools()).not.toContain(GENERIC_LIST);
   });

@@ -307,6 +307,8 @@ describe("createDrupalPrimitiveHandlers", () => {
     expect(result.status).toBe(true);
     // body is the raw source `value` the module surfaced as fields.body.
     expect(result.body).toBe("<p>Old body source</p>");
+    // The read carries the body text only, so there is no summary to answer.
+    expect(result).not.toHaveProperty("summary");
   });
 
   it("drupal_node_get is bundle-agnostic — one MCP read filtered by nid, no per-bundle enumeration", async () => {
@@ -356,9 +358,30 @@ describe("createDrupalPrimitiveHandlers", () => {
 
     expect(result.title).toBe("Bare page");
     expect(result.body).toBe("");
-    // serializeEntity collapses body to its `.value`, so the text-summary
-    // sub-value is not carried over MCP; the flatten defaults summary to "".
+    // The module leaves a field without a value out, so its summary is empty too.
     expect(result.summary).toBe("");
+  });
+
+  it.each([
+    { reason: "two items", entity: { fields: { body: [{ value: "A" }, { value: "B" }] } } },
+    { reason: "an item without a value", entity: { fields: { body: [{ format: "basic_html" }] } } },
+    { reason: "a null body", entity: { fields: { body: null } } },
+    { reason: "no fields map", entity: {} },
+  ])("drupal_node_get omits body for $reason", async ({ entity }) => {
+    listMcpInstancesMock.mockReturnValue([inst({ id: "site-1" })]);
+    routeCallDrupalMcp({ read: () => mcpListEnvelope({ id: 9, ...entity }) });
+    const node = await handlers.drupal_node_get({ input: { instanceId: "site-1", nodeId: "9" } } as never);
+    expect(node).toMatchObject({ nid: 9 });
+    expect(node).not.toHaveProperty("body");
+    expect(node).not.toHaveProperty("summary");
+  });
+
+  it("drupal_node_get does not answer another field named summary as the summary of the body", async () => {
+    listMcpInstancesMock.mockReturnValue([inst({ id: "site-1" })]);
+    routeCallDrupalMcp({ read: () => mcpListEnvelope({ id: 9, fields: { body: "A", summary: "Other text" } }) });
+    const node = await handlers.drupal_node_get({ input: { instanceId: "site-1", nodeId: "9" } } as never);
+    expect(node).toMatchObject({ body: "A" });
+    expect(node).not.toHaveProperty("summary");
   });
 
   it("drupal_node_get falls back to the entity label for title when fields.title is absent", async () => {

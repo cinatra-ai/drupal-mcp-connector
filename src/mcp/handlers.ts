@@ -262,6 +262,8 @@ function buildWidgetActorOverride(
 // The subset of drupal/mcp_tools `serializeEntity` output the read consumes. The
 // module flattens each single-cardinality field to its `value` (or `target_id`),
 // so a text_with_summary `body` arrives as `fields.body` = the raw source HTML.
+// Any other form (several items, an item without a value) stays a list, and a
+// field without a value is left out of the map.
 type McpJsonApiEntity = {
   entity_type?: unknown;
   bundle?: unknown;
@@ -279,7 +281,7 @@ type McpJsonApiEntity = {
 // continuous with the write path (drupal_node_update keys on nodeId, not the
 // uuid). NOTE: drupal/mcp_tools' `serializeEntity` collapses the compound body
 // field to its `.value`, so the text-summary sub-value is not carried over MCP;
-// `summary` defaults to "" (see the #1214 S2 note). The GATE before-value —
+// `summary` is answered only for an empty body (see the #1214 S2 note). The GATE before-value —
 // `body.value` — IS preserved, so this is a full-body read, never a
 // summary-only degradation.
 // A language code the protected draft can bind to: letters, digits, underscores
@@ -349,13 +351,24 @@ function flattenMcpNode(entity: McpJsonApiEntity): Record<string, unknown> {
         : typeof entity.label === "string"
           ? entity.label
           : "",
-    body: typeof fields.body === "string" ? fields.body : "",
-    summary: "",
     status: entity.status,
     // Only a derived code is set: a read that carries its own unsafe
     // `langcode` keeps it as-is above, and the draft write refuses it.
     ...(language !== undefined ? { langcode: language.code } : {}),
   };
+  // The module leaves a field without a value out of its map, so a map without
+  // `body` means an empty body. A body in any other form than text was not got:
+  // the answer then has no `body`, never an empty one. The map carries no
+  // summary of a body, so `summary` is answered only for an empty body; another
+  // field with that name is not the summary of the body and is left out.
+  delete node.summary;
+  const hasFieldMap = entity.fields && typeof entity.fields === "object" && !Array.isArray(entity.fields);
+  if (hasFieldMap && !Object.hasOwn(fields, "body")) {
+    node.body = "";
+    node.summary = "";
+  } else if (!hasFieldMap || typeof node.body !== "string") {
+    delete node.body;
+  }
   if (language?.pathOnly) PATH_ONLY_LANGCODE.add(node);
   return node;
 }
@@ -433,21 +446,28 @@ async function readNodeViaModule(
     || stableStringify([...full.available_fields].sort()) !== stableStringify([...first.available_fields].sort())) {
     throw new Error("The page changed between the module reads; read it again.");
   }
-  const value = (name: string, key: string): string => {
-    const item = full.fields[name]?.[0];
-    return typeof item?.[key] === "string" ? item[key] as string : "";
-  };
+  const title = full.fields.title?.[0]?.value;
   const flat = Object.fromEntries(Object.entries(full.fields).map(([name, items]) => [
     name, items.length === 1 && Object.hasOwn(items[0], "value") ? items[0].value : items,
   ]));
+  // An empty item list is an empty body. A body the module does not list as
+  // editable, or in another form than one text, was not got and is left out.
+  // The same holds for its summary; a stored null is an empty summary. Another
+  // field named `summary` is not the summary of the body and is left out.
+  delete flat.summary;
+  const bodyItems = full.fields.body;
+  if (bodyItems?.length === 0) flat.body = flat.summary = "";
+  else {
+    if (typeof flat.body !== "string") delete flat.body;
+    const summary = bodyItems?.length === 1 ? bodyItems[0].summary : undefined;
+    if (typeof summary === "string" || summary === null) flat.summary = summary ?? "";
+  }
   return {
     ...flat,
     id: String(nid),
     nid,
     uuid: full.uuid,
-    title: value("title", "value"),
-    body: value("body", "value"),
-    summary: value("body", "summary"),
+    title: typeof title === "string" ? title : "",
     status: full.is_published,
     langcode: full.language,
   };
