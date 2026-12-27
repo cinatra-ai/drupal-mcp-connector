@@ -182,13 +182,26 @@ describe("an endpoint that serves only the Cinatra module tools", () => {
     expect(node).not.toHaveProperty("summary");
   });
 
+  it.each([
+    ["an empty body for a page type without a body field", "A requested field does not exist on this page.", { body: "", summary: "" }],
+    ["no body for a body the person may not read", "A requested stored field is not readable.", {}],
+  ])("drupal_node_get answers %s", async (_name, refusal, answer) => {
+    readerResult((result, args) => {
+      if ((args.fields as string[]).includes("body")) throw new Error(`Drupal ${READER} returned failure: ${refusal}`);
+      return { ...result, available_fields: ["title"] };
+    });
+    const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never);
+    expect(Object.fromEntries(Object.entries(node as object).filter(([key]) => key === "body" || key === "summary"))).toStrictEqual(answer);
+  });
+
   it("skips the language-bound read when title is the only editable field", async () => {
     readerResult((result) => ({ ...result, available_fields: ["title"] }));
     const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never) as Record<string, unknown>;
     expect(node).toMatchObject({ id: "7", nid: 7, uuid: "uuid-7", langcode: "de", status: true, title: "Live title" });
     expect(node).not.toHaveProperty("body");
     expect(node).not.toHaveProperty("summary");
-    expect(readerCalls().map((c) => c[2])).toEqual([{ nid: 7, fields: ["title"] }]);
+    // The last read only asks whether the page type has a body field.
+    expect(readerCalls().map((c) => c[2])).toEqual([{ nid: 7, fields: ["title"] }, { nid: 7, language: "de", fields: ["body"] }]);
     expect(tools()).not.toContain(GENERIC_LIST);
   });
 

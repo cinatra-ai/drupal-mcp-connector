@@ -10,6 +10,7 @@ import { PROTECTED_DRAFT_CONTRACT } from "./module-protected-draft";
 
 export const MODULE_WRITE_UNPUBLISHED = "cinatra_write_unpublished";
 export const MODULE_PUBLISH_UNPUBLISHED = "cinatra_publish_unpublished";
+export const MODULE_WRITE_PUBLISHED = "cinatra_write_published";
 
 /** The binding of one module read (`cinatra_read_protected_revision` without
  * `revision_id`), as `drupal_node_read_for_edit` returns it. Every module
@@ -114,11 +115,11 @@ export const REFUSAL = {
   bindingMismatch: () => new DrupalEditRefusal("invalid_binding",
     "expectedBinding names another Drupal instance, page or language than this call. Nothing was written."),
   publishedBinding: () => new DrupalEditRefusal("wrong_page_state",
-    "The binding is for a published page; save the change as a draft with drupal_node_create_draft_revision. Nothing was written."),
+    "The binding is for a published page; change the public page with drupal_node_publish and fields, or save the change as a draft with drupal_node_create_draft_revision. Nothing was written."),
   unpublishedBinding: () => new DrupalEditRefusal("wrong_page_state",
     "The binding is for an unpublished page; save the change with drupal_node_update, or publish it with drupal_node_publish. Nothing was written."),
   capabilityMissing: (tool: string) => new DrupalEditRefusal("module_capability_missing",
-    `The site does not offer ${tool}. A write bound to an earlier read needs the Cinatra Drupal module version with ${MODULE_WRITE_UNPUBLISHED} and ${MODULE_PUBLISH_UNPUBLISHED}, exposed through the site's MCP profile, and the account's permission to use it. Nothing was written.`),
+    `The site does not offer ${tool}. A write bound to an earlier read needs a Cinatra Drupal module version with this tool, exposed through the site's MCP profile, and the account's permission to use it. Nothing was written.`),
   capabilityUnconfirmed: () => new DrupalEditRefusal("module_capability_missing",
     "The site's tool list could not be read, so the Cinatra Drupal module tools for a write bound to an earlier read could not be confirmed. Nothing was written."),
   readCapabilityMissing: () => new DrupalEditRefusal("module_capability_missing",
@@ -287,6 +288,7 @@ const NODE_CHANGED = new Set([
   // The binding said published (checked before the call), so the page was
   // unpublished after the read.
   "The protected edit must start from a published default revision.",
+  "This page is not published in this language.",
 ]);
 // A pending revision: a change since the read when the read had none.
 const PENDING = new Set([

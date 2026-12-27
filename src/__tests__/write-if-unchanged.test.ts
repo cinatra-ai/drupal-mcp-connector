@@ -21,7 +21,7 @@ import { getDrupalDeps, registerDrupalConnector } from "../deps";
 import { register } from "../register";
 import { MODULE_READ_REVISION as READER, MODULE_WRITE_DRAFT as DRAFT_WRITER, PROTECTED_DRAFT_CONTRACT, type StoredFieldItems } from "../integration/module-protected-draft";
 import {
-  MODULE_WRITE_UNPUBLISHED as WRITE_UNPUBLISHED, MODULE_PUBLISH_UNPUBLISHED as PUBLISH_UNPUBLISHED,
+  MODULE_WRITE_UNPUBLISHED as WRITE_UNPUBLISHED, MODULE_PUBLISH_UNPUBLISHED as PUBLISH_UNPUBLISHED, MODULE_WRITE_PUBLISHED as WRITE_PUBLISHED,
   JSON_ARGUMENT_MAX_BYTES, checkEditBinding, moduleBindingArgs, verifyUnpublishedWrite, type EditBinding,
 } from "../integration/edit-binding";
 
@@ -35,7 +35,7 @@ const binding: EditBinding = { instanceId: "site", target: "https://example.test
 const publishedBinding: EditBinding = { ...binding, published: true };
 const envelope = (result: unknown) => ({ contract: PROTECTED_DRAFT_CONTRACT, result });
 const authority = vi.fn(async () => {});
-const ALL_TOOLS = [READER, DRAFT_WRITER, WRITE_UNPUBLISHED, PUBLISH_UNPUBLISHED];
+const ALL_TOOLS = [READER, DRAFT_WRITER, WRITE_UNPUBLISHED, PUBLISH_UNPUBLISHED, WRITE_PUBLISHED];
 const THIRD_PARTY = ["mcp_update_content", "mcp_publish_content", "mcp_jsonapi_list_entities", "mcp_tools_get_recent_content", "mcp_create_content"];
 
 function deps() {
@@ -59,7 +59,7 @@ function route(o: Route = {}) {
       const result = { ...base, fields: Object.fromEntries(names.map((name) => [name, source[name]])), ...(reads++ ? o.secondRead : {}) };
       return envelope(result);
     }
-    if (tool === WRITE_UNPUBLISHED || tool === PUBLISH_UNPUBLISHED || tool === DRAFT_WRITER) {
+    if (tool === WRITE_UNPUBLISHED || tool === PUBLISH_UNPUBLISHED || tool === WRITE_PUBLISHED || tool === DRAFT_WRITER) {
       if (o.writeFailure !== undefined) throw new Error(`Drupal ${tool} returned failure: ${o.writeFailure}`);
       if (o.writeThrows !== undefined) throw new Error(o.writeThrows);
       const updates = (args.updates ?? {}) as StoredFieldItems;
@@ -67,7 +67,7 @@ function route(o: Route = {}) {
       if (tool === DRAFT_WRITER) {
         return envelope({ node_id: 7, uuid: "uuid-7", language: args.language, revision_id: 11, default_revision_id: 10, is_default_revision: false, is_published: false, moderation_state: "draft", fields: updates, ...o.writeResult });
       }
-      const publish = tool === PUBLISH_UNPUBLISHED || args.publish === true;
+      const publish = tool === PUBLISH_UNPUBLISHED || tool === WRITE_PUBLISHED || args.publish === true;
       return envelope({ node_id: 7, uuid: "uuid-7", language: args.language, revision_id: 11, is_default_revision: true, is_published: publish, changed: 1700000100, fields: tool === PUBLISH_UNPUBLISHED ? [] : updates, ...o.writeResult });
     }
     throw new Error(`Unexpected tool: ${tool}`);
@@ -75,7 +75,7 @@ function route(o: Route = {}) {
 }
 const calls = () => vi.mocked(callDrupalMcp).mock.calls;
 const toolsCalled = () => calls().map((c) => c[1]);
-const writes = () => calls().filter((c) => [DRAFT_WRITER, WRITE_UNPUBLISHED, PUBLISH_UNPUBLISHED, "mcp_update_content", "mcp_publish_content", "mcp_create_content"].includes(c[1]));
+const writes = () => calls().filter((c) => [DRAFT_WRITER, WRITE_UNPUBLISHED, PUBLISH_UNPUBLISHED, WRITE_PUBLISHED, "mcp_update_content", "mcp_publish_content", "mcp_create_content"].includes(c[1]));
 const handlers = () => createDrupalPrimitiveHandlers();
 const call = (name: keyof ReturnType<typeof createDrupalPrimitiveHandlers>, input: Record<string, unknown>) =>
   (handlers()[name] as (r: unknown) => Promise<unknown>)({ input, primitiveName: name, actor: {}, mode: "agentic" });
@@ -299,6 +299,52 @@ describe("drupal_node_publish with expectedBinding", () => {
   it("refuses a result that is not the published default revision as unverified", async () => {
     route({ writeResult: { is_published: false } });
     expect(await failure(call("drupal_node_publish", { instanceId: "site", nodeId: "7", expectedBinding: binding }))).toMatch(/^write_unverified: /);
+  });
+});
+
+describe("drupal_node_publish with the binding of a published page", () => {
+  const change = { instanceId: "site", nodeId: "7", fields: { body: "New body" }, expectedBinding: publishedBinding };
+
+  it("changes the public page through cinatra_write_published with exactly the binding's values, and sends no publish member", async () => {
+    route({ read: publishedRead });
+    const result = await call("drupal_node_publish", change);
+    expect(authority).toHaveBeenCalledWith({ instanceId: "site", primitiveName: "drupal_node_publish" });
+    expect(toolsCalled()).toEqual([READER, WRITE_PUBLISHED]);
+    expect(calls()[1][2]).toEqual({
+      nid: 7, language: "de", expected_default_revision_id: 10, expected_latest_revision_id: 10, expected_changed: 1700000000,
+      workflow_fingerprint: A, preimage_fingerprint: C,
+      updates: { body: [{ value: "New body", format: "basic_html", summary: "Keep" }] },
+    });
+    expect(result).toMatchObject({ ok: true, published: true, revision_id: 11, applied: true });
+  });
+
+  it("refuses it without fields before any call", async () => {
+    expect(await failure(call("drupal_node_publish", { instanceId: "site", nodeId: "7", expectedBinding: publishedBinding }))).toMatch(/^wrong_page_state: /);
+    expect(await failure(call("drupal_node_publish", { ...change, fields: { body: "" } }))).toMatch(/^invalid_input: /);
+    expect(listDrupalMcpToolNames).not.toHaveBeenCalled();
+    expect(callDrupalMcp).not.toHaveBeenCalled();
+  });
+
+  it("refuses a site without cinatra_write_published and uses no other tool instead", async () => {
+    vi.mocked(listDrupalMcpToolNames).mockResolvedValue([...ALL_TOOLS.filter((tool) => tool !== WRITE_PUBLISHED), ...THIRD_PARTY]);
+    expect(await failure(call("drupal_node_publish", change))).toMatch(/^module_capability_missing: .*cinatra_write_published/);
+    expect(callDrupalMcp).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["This page is not published in this language.", "node_changed"],
+    ["The page values changed; read them again before editing.", "node_changed"],
+    ["A newer revision than the current one exists; review it first.", "node_changed"],
+    ["The page workflow does not allow this change.", "refused"],
+  ])("maps %j to %s and tries nothing else", async (text, code) => {
+    route({ read: publishedRead, writeFailure: text });
+    expect((await failure(call("drupal_node_publish", change))).startsWith(`${code}: `)).toBe(true);
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("reports a stored page that is not public as unverified", async () => {
+    route({ read: publishedRead, writeResult: { is_published: false } });
+    expect(await failure(call("drupal_node_publish", change))).toMatch(/^write_unverified: /);
   });
 });
 
@@ -845,7 +891,8 @@ describe("through the registered MCP server", () => {
   const unpublishedCases = (tool: string): Case[] => [
     [tool, "invalid_binding", { expectedBinding: { ...binding, extra: 1 } }, () => route()],
     [tool, "invalid_input", { fields: undefined, fieldsJson: "{not json Secret page words" }, () => route()],
-    [tool, "wrong_page_state", { expectedBinding: publishedBinding }, () => route()],
+    // With fields, drupal_node_publish changes the public page.
+    [tool, "wrong_page_state", { expectedBinding: publishedBinding, ...(tool === "drupal_node_publish" ? { fields: undefined } : {}) }, () => route()],
     [tool, "module_capability_missing", {}, () => { route(); vi.mocked(listDrupalMcpToolNames).mockResolvedValue([READER]); }],
     [tool, "permission_denied", {}, () => { route(); authority.mockRejectedValueOnce(new Error("denied Secret page words")); }],
     [tool, "node_changed", {}, () => route({ writeFailure: "The page revision changed; read it again before editing." })],

@@ -14,7 +14,7 @@ import {
   type ModuleDraftIdentity, type ModuleDraftPlan,
 } from "../integration/module-protected-draft";
 import {
-  MODULE_WRITE_UNPUBLISHED, MODULE_PUBLISH_UNPUBLISHED, REFUSAL,
+  MODULE_WRITE_UNPUBLISHED, MODULE_PUBLISH_UNPUBLISHED, MODULE_WRITE_PUBLISHED, REFUSAL,
   DrupalEditRefusal, checkEditBinding, mapModuleWriteFailure, moduleBindingArgs,
   verifyUnpublishedWrite, boundDraftReadRefusal, editArgumentsOf, isBoundCall, runBoundResult,
   bindingTarget, checkBindingTarget,
@@ -134,9 +134,10 @@ export const nodeCreateDraftSchema = z.object({
 // drupal_node_publish: without a binding it publishes through
 // mcp_publish_content as before. With a binding it publishes the unpublished
 // page through the Cinatra module, and with fields it writes them and
-// publishes in the same save.
+// publishes in the same save. A binding of a published page needs fields: they
+// change the public page itself, which stays published.
 export const nodePublishSchema = nodeGetSchema.extend({
-  fields: z.record(z.string(), z.unknown()).optional().describe(`${FIELDS_DESCRIPTION} Only with expectedBinding: written and published in one save.`),
+  fields: z.record(z.string(), z.unknown()).optional().describe(`${FIELDS_DESCRIPTION} Only with expectedBinding: written and published in one save. With the binding of a published page they change the public page.`),
   ...editArguments,
 });
 
@@ -404,6 +405,19 @@ async function readNodeViaMcp(
   return hit ? flattenMcpNode(hit) : null;
 }
 
+/** Whether the page type has no body field: the module then refuses a read of
+ * it with its sentence for an unknown field. Every other answer means that a
+ * body may exist and was not got. */
+async function hasNoBodyField(instance: DrupalMcpInstance, nid: number, language: string): Promise<boolean> {
+  try {
+    await callDrupalMcp(instance, MODULE_READ_REVISION, { nid, language, fields: ["body"] });
+    return false;
+  } catch (error) {
+    return error instanceof Error
+      && error.message === `Drupal ${MODULE_READ_REVISION} returned failure: A requested field does not exist on this page.`;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Full-field read through the Cinatra Drupal module reader.
 //
@@ -442,13 +456,14 @@ async function readNodeViaModule(
   const flat = Object.fromEntries(Object.entries(full.fields).map(([name, items]) => [
     name, items.length === 1 && Object.hasOwn(items[0], "value") ? items[0].value : items,
   ]));
-  // An empty item list is an empty body. A body the module does not list as
-  // editable, or in another form than one text, was not got and is left out.
+  // An empty item list is an empty body, and so is a page type without a body
+  // field. A body field the module does not list as editable, or a body in
+  // another form than one text, was not got and is left out.
   // The same holds for its summary; a stored null is an empty summary. Another
   // field named `summary` is not the summary of the body and is left out.
   delete flat.summary;
   const bodyItems = full.fields.body;
-  if (bodyItems?.length === 0) flat.body = flat.summary = "";
+  if (bodyItems?.length === 0 || (!names.includes("body") && await hasNoBodyField(instance, nid, first.language))) flat.body = flat.summary = "";
   else {
     if (typeof flat.body !== "string") delete flat.body;
     const summary = bodyItems?.length === 1 ? bodyItems[0].summary : undefined;
@@ -577,6 +592,7 @@ const MODULE_TOOLS = {
   read: [MODULE_READ_REVISION],
   write: [MODULE_READ_REVISION, MODULE_WRITE_UNPUBLISHED],
   publish: [MODULE_PUBLISH_UNPUBLISHED],
+  live: [MODULE_READ_REVISION, MODULE_WRITE_PUBLISHED],
   draft: [MODULE_READ_REVISION, MODULE_WRITE_DRAFT, MODULE_WRITE_UNPUBLISHED],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -593,8 +609,10 @@ async function moduleTools(instance: DrupalMcpInstance, path: keyof typeof MODUL
 
 /** Write (and with `publish` publish) an unpublished page, or with no fields
  * only publish it, through the Cinatra module, only if it is unchanged since
- * the read that `binding` comes from. */
-async function writeUnpublishedBound(
+ * the read that `binding` comes from. A binding of a published page changes
+ * the public page itself, which stays published: only drupal_node_publish,
+ * the tool declared outward, may pass one, and always with fields. */
+async function writeDefaultRevisionBound(
   instance: DrupalMcpInstance,
   nodeId: string,
   binding: EditBinding,
@@ -602,8 +620,11 @@ async function writeUnpublishedBound(
   publish: boolean,
   stage: BoundStage | undefined,
 ): Promise<Record<string, unknown>> {
-  const tool = fields === undefined ? MODULE_PUBLISH_UNPUBLISHED : MODULE_WRITE_UNPUBLISHED;
-  const call = await moduleTools(instance, fields === undefined ? "publish" : "write", stage);
+  if (binding.published && (fields === undefined || !publish)) throw REFUSAL.publishedBinding();
+  const [path, tool] = fields === undefined ? ["publish", MODULE_PUBLISH_UNPUBLISHED] as const
+    : binding.published ? ["live", MODULE_WRITE_PUBLISHED] as const
+      : ["write", MODULE_WRITE_UNPUBLISHED] as const;
+  const call = await moduleTools(instance, path, stage);
   const requested = fields === undefined ? [] : Object.keys(fields).sort();
   const extra: Record<string, unknown> = {};
   if (fields !== undefined) {
@@ -623,7 +644,7 @@ async function writeUnpublishedBound(
     } catch {
       throw REFUSAL.invalidInput();
     }
-    if (publish) extra.publish = true;
+    if (publish && !binding.published) extra.publish = true;
   }
   const args: Record<string, unknown> = { ...moduleBindingArgs(binding), ...extra };
   let result: unknown;
@@ -810,7 +831,7 @@ export function createDrupalPrimitiveHandlers() {
 
       // A bound write goes only to the Cinatra module, which compares the
       // binding under the node lock; never to mcp_update_content.
-      if (binding) return writeUnpublishedBound(instance, input.nodeId, binding, safeFields, false, stage);
+      if (binding) return writeDefaultRevisionBound(instance, input.nodeId, binding, safeFields, false, stage);
 
       // The default node is the only target generic update can address. Never
       // interpret an earlier draft call or caller status as revision authority.
@@ -1023,7 +1044,7 @@ export function createDrupalPrimitiveHandlers() {
         throw new Error("drupal_node_publish takes fields only with expectedBinding.");
       }
       const binding = edit.binding === undefined ? undefined : checkEditBinding(edit.binding, { instanceId: input.instanceId, nid: Number(input.nodeId) });
-      if (binding?.published) throw REFUSAL.publishedBinding();
+      if (binding?.published && edit.fields === undefined) throw REFUSAL.publishedBinding();
       // cinatra#409 — per-user / per-instance write authorization (fail-closed).
       const instance = await boundInstanceAndAuthority(binding, input.instanceId, "drupal_node_publish");
       if (binding) {
@@ -1033,7 +1054,7 @@ export function createDrupalPrimitiveHandlers() {
           if (Object.keys(fields).length === 0) throw REFUSAL.noFields();
         }
         // Never mcp_publish_content: the module publishes only an unchanged page.
-        return writeUnpublishedBound(instance, input.nodeId, binding, fields, true, stage);
+        return writeDefaultRevisionBound(instance, input.nodeId, binding, fields, true, stage);
       }
       // mcp_publish_content — pass nid as string (same strtolower() fix as drupal_node_update)
       const nid = parseInt(input.nodeId, 10);
