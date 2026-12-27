@@ -51,6 +51,7 @@ function registerDeps(over?: { omitAuthorizedLister?: boolean; authorizedListerV
     isPrivateUrl: (url: string) => /localhost|127\.0\.0\.1|::1/.test(url),
     isNangoConfigured,
     getApiStatus: vi.fn(async () => ({ instanceCount: 0, instances: [] })),
+    resolveTrustedSessionBinding: async () => null,
     saveInstance: vi.fn(),
     deleteInstance: vi.fn(),
     listInstanceStatuses: vi.fn(async () => []),

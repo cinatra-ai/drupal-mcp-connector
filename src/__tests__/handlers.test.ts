@@ -34,6 +34,7 @@ function registerHandlersDepsStub() {
     isPrivateUrl: () => false,
     isNangoConfigured: () => true,
     getApiStatus: getApiStatusMock,
+    resolveTrustedSessionBinding: async () => null,
     saveInstance: vi.fn(),
     deleteInstance: vi.fn(),
     listInstanceStatuses: vi.fn(async () => []),
@@ -595,6 +596,7 @@ function registerContentEditorDepsStub() {
     isNangoConfigured: () => true,
     // Instance-admin surfaces (cinatra#172 Stage H2; unused by this suite).
     getApiStatus: vi.fn(async () => ({ instanceCount: 0, instances: [] })),
+    resolveTrustedSessionBinding: async () => null,
     saveInstance: vi.fn(),
     deleteInstance: vi.fn(),
     listInstanceStatuses: vi.fn(async () => []),

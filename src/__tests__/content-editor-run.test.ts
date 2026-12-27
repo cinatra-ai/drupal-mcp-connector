@@ -47,6 +47,7 @@ function registerDepsStub() {
     isNangoConfigured: () => true,
     // Instance-admin surfaces (cinatra#172 Stage H2; unused by this suite).
     getApiStatus: vi.fn(async () => ({ instanceCount: 0, instances: [] })),
+    resolveTrustedSessionBinding: async () => null,
     saveInstance: vi.fn(),
     deleteInstance: vi.fn(),
     listInstanceStatuses: vi.fn(async () => []),

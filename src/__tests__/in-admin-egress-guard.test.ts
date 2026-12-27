@@ -44,6 +44,7 @@ function registerDepsStub() {
     isPrivateUrl: () => false,
     isNangoConfigured: () => true,
     getApiStatus: vi.fn(async () => ({ instanceCount: 0, instances: [] })),
+    resolveTrustedSessionBinding: async () => null,
     saveInstance: vi.fn(),
     deleteInstance: vi.fn(),
     listInstanceStatuses: vi.fn(async () => []),

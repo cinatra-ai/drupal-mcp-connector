@@ -42,6 +42,7 @@ function deps() {
     buildNangoBearerHeader: async () => ({ Authorization: "Bearer unit" }), listMcpInstances: () => [instance],
     probeMcp: async () => "registered", resolveMcpServerUrl: (s: string) => s, isPrivateUrl: () => false,
     isNangoConfigured: () => true, getApiStatus: async () => ({ instanceCount: 1, instances: [] }),
+    resolveTrustedSessionBinding: async () => null,
     saveInstance: vi.fn(), deleteInstance: vi.fn(), listInstanceStatuses: async () => [],
     requireInstanceWriteAuthority: authority,
   } as unknown as Parameters<typeof registerDrupalConnector>[0]);

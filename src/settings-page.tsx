@@ -40,10 +40,23 @@ export const metadata: Metadata = { title: "Drupal | Cinatra" };
 // Server actions
 // ---------------------------------------------------------------------------
 
+/** A site is changed by its own organization: the caller's active organization, as
+ * the host reports it, is the one stored on the site. A site without a stored
+ * organization needs only the manage right. A site of another organization and an
+ * unknown id get the same answer. */
+async function requireSiteOrganization(id: string): Promise<void> {
+  const deps = getDrupalDeps();
+  const site = deps.listMcpInstances().find((instance) => instance.id === id);
+  if (!site || (site.orgId && (await deps.resolveTrustedSessionBinding())?.orgId !== site.orgId)) {
+    throw new Error("This Drupal site was not found in your organization.");
+  }
+}
+
 async function saveInstanceAction(formData: FormData): Promise<void> {
   "use server";
   await requireExtensionAction("@cinatra-ai/drupal-mcp-connector", "manage");
   const id = (formData.get("id") as string | null) || undefined;
+  if (id) await requireSiteOrganization(id);
   const name = (formData.get("name") as string) ?? "";
   const siteUrl = (formData.get("siteUrl") as string) ?? "";
   const mcpApiKey = (formData.get("mcpApiKey") as string) ?? "";
@@ -56,6 +69,7 @@ async function deleteInstanceAction(formData: FormData): Promise<void> {
   await requireExtensionAction("@cinatra-ai/drupal-mcp-connector", "manage");
   const id = (formData.get("id") as string) ?? "";
   if (!id) return;
+  await requireSiteOrganization(id);
   await getDrupalDeps().deleteInstance(id);
   revalidatePath("/connectors/cinatra-ai/drupal-mcp-connector/setup");
 }

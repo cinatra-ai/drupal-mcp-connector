@@ -113,6 +113,10 @@ function nangoSystem(ctx: ExtensionHostContext): NangoSystemSurface {
   return surface;
 }
 
+function connectionGate(ctx: ExtensionHostContext): DrupalConnectionGateSlice {
+  return hostService<DrupalConnectionGateSlice>(ctx, "@cinatra-ai/host:instance-connection-gate");
+}
+
 /** Build the host-bound deps from the per-concern host services. Every member
  * resolves LAZILY at call time — constructing this object does no I/O and no
  * resolution (probe-safe). */
@@ -156,6 +160,7 @@ function buildHostBoundDeps(ctx: ExtensionHostContext): DrupalConnectorDeps {
     // adds no gating of its own (the host service's TRUST note documents the
     // shared in-process capability id).
     getApiStatus: () => drupalMcp().getAPIStatus(),
+    resolveTrustedSessionBinding: () => connectionGate(ctx).resolveTrustedSessionBinding(),
     saveInstance: (input) => drupalMcp().saveInstance(input),
     deleteInstance: (id) => drupalMcp().deleteInstance(id),
     listInstanceStatuses: () => drupalMcp().getInstanceStatuses(),
@@ -262,8 +267,7 @@ function buildDrupalInstanceAdminProvider(ctx: ExtensionHostContext): DrupalInst
     connectorConfig: () =>
       hostService<HostConnectorConfigShape>(ctx, "@cinatra-ai/host:connector-config"),
     nango: () => nangoSystem(ctx),
-    connectionGate: () =>
-      hostService<DrupalConnectionGateSlice>(ctx, "@cinatra-ai/host:instance-connection-gate"),
+    connectionGate: () => connectionGate(ctx),
     // Swallowed-cleanup warnings route through the ambient logger port (#981);
     // the message text keeps the exact former `[drupal-api]` label.
     warn: (message) => ctx.logger.warn(message),

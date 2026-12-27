@@ -132,6 +132,8 @@ export type DrupalNangoBearerHeaderInput = {
  */
 export type DrupalMcpInstance = {
   id: string;
+  /** The organization the site belongs to. */
+  orgId?: string;
   name: string;
   siteUrl: string;
   /** Nango connectionId under the cinatra-drupal integration. */
@@ -301,6 +303,9 @@ export interface DrupalConnectorDeps {
   //      `@/lib/drupal-mcp-connection` stay host-side) ----
   /** Aggregate status for the `drupal_status` primitive (host-bound). */
   getApiStatus: () => Promise<DrupalApiStatus>;
+  /** The caller's own organization and user id from the host's session, never from
+   * the form; null without an active organization. */
+  resolveTrustedSessionBinding: () => Promise<{ orgId: string; runBy: string } | null>;
   /** WRITER — persist an instance row (Nango import + readback host-side).
    * Only ever called behind the settings page's manage-gated "use server"
    * action — the same `requireExtensionAction` posture as the static import

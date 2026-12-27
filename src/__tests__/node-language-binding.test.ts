@@ -32,6 +32,7 @@ function deps() {
     isPrivateUrl: () => false,
     isNangoConfigured: () => true,
     getApiStatus: async () => ({ instanceCount: 1, instances: [] }),
+    resolveTrustedSessionBinding: async () => null,
     saveInstance: vi.fn(),
     deleteInstance: vi.fn(),
     listInstanceStatuses: async () => [],

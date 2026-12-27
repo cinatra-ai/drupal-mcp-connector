@@ -103,6 +103,7 @@ function registerDeps() {
     isPrivateUrl: () => false,
     isNangoConfigured: () => true,
     getApiStatus: vi.fn(async () => ({ instanceCount: 1, instances: [INSTANCE] })),
+    resolveTrustedSessionBinding: async () => null,
     saveInstance: vi.fn(),
     deleteInstance: vi.fn(),
     listInstanceStatuses: vi.fn(async () => []),
