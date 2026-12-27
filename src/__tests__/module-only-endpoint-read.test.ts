@@ -168,7 +168,18 @@ describe("an endpoint that serves only the Cinatra module tools", () => {
       : result);
     const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never);
     expect(node).toMatchObject({ title: "Live title" });
-    expect(Object.fromEntries(Object.entries(node as object).filter(([key]) => key === "body" || key === "summary"))).toEqual(answer);
+    expect(Object.fromEntries(Object.entries(node as object).filter(([key]) => key === "body" || key === "summary"))).toStrictEqual(answer);
+  });
+
+  it("drupal_node_get does not answer another field named summary as the summary of the body", async () => {
+    readerResult((result, args) => ({
+      ...result,
+      available_fields: ["body", "summary", "title"],
+      ...(args.language ? { fields: { title: live.title, body: [{ value: "A" }], summary: [{ value: "Other text" }] } } : {}),
+    }));
+    const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never);
+    expect(node).toMatchObject({ body: "A" });
+    expect(node).not.toHaveProperty("summary");
   });
 
   it("skips the language-bound read when title is the only editable field", async () => {

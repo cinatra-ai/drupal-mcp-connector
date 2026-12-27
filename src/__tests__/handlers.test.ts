@@ -376,6 +376,14 @@ describe("createDrupalPrimitiveHandlers", () => {
     expect(node).not.toHaveProperty("summary");
   });
 
+  it("drupal_node_get does not answer another field named summary as the summary of the body", async () => {
+    listMcpInstancesMock.mockReturnValue([inst({ id: "site-1" })]);
+    routeCallDrupalMcp({ read: () => mcpListEnvelope({ id: 9, fields: { body: "A", summary: "Other text" } }) });
+    const node = await handlers.drupal_node_get({ input: { instanceId: "site-1", nodeId: "9" } } as never);
+    expect(node).toMatchObject({ body: "A" });
+    expect(node).not.toHaveProperty("summary");
+  });
+
   it("drupal_node_get falls back to the entity label for title when fields.title is absent", async () => {
     listMcpInstancesMock.mockReturnValue([inst({ id: "site-1" })]);
     routeCallDrupalMcp({

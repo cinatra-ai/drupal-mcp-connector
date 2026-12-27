@@ -358,7 +358,9 @@ function flattenMcpNode(entity: McpJsonApiEntity): Record<string, unknown> {
   // The module leaves a field without a value out of its map, so a map without
   // `body` means an empty body. A body in any other form than text was not got:
   // the answer then has no `body`, never an empty one. The map carries no
-  // summary of a body, so `summary` is answered only for an empty body.
+  // summary of a body, so `summary` is answered only for an empty body; another
+  // field with that name is not the summary of the body and is left out.
+  delete node.summary;
   const hasFieldMap = entity.fields && typeof entity.fields === "object" && !Array.isArray(entity.fields);
   if (hasFieldMap && !Object.hasOwn(fields, "body")) {
     node.body = "";
@@ -449,7 +451,9 @@ async function readNodeViaModule(
   ]));
   // An empty item list is an empty body. A body the module does not list as
   // editable, or in another form than one text, was not got and is left out.
-  // The same holds for its summary; a stored null is an empty summary.
+  // The same holds for its summary; a stored null is an empty summary. Another
+  // field named `summary` is not the summary of the body and is left out.
+  delete flat.summary;
   const bodyItems = full.fields.body;
   if (bodyItems?.length === 0) flat.body = flat.summary = "";
   else {

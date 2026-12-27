@@ -89,7 +89,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   },
   drupal_node_get: {
     description:
-      "Read a Drupal node by id. Iterates the 100 most-recent nodes via mcp_tools_get_recent_content and matches on node id (drupal/mcp_tools has no direct get-by-id primitive). Returns the matching node object or throws if the node is not in the recent 100. A missing body or summary was not read; an empty string means it is empty.",
+      "Read a Drupal node by id. Reads all fields of the node via mcp_jsonapi_list_entities. If that read is not available, reads the published node via cinatra_read_protected_revision. If neither returns the node, looks for it among the 100 most recent nodes via mcp_tools_get_recent_content, whose rows carry no body, and throws if it is not there. A missing body or summary was not read; an empty string means it is empty.",
     inputSchema: nodeGetSchema,
   },
   drupal_node_read_for_edit: {
