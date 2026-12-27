@@ -375,6 +375,15 @@ describe("wireLocalDrupalWithoutNango — localhost no-Nango fallback", () => {
 });
 
 describe("autoSetupLocalDrupal — Nango branch routing + local-dev transition", () => {
+  it("points to the connector's development services when the container is stopped", async () => {
+    const { deps } = makeDeps();
+    vi.mocked(deps.helpers.probeDockerContainer).mockReturnValueOnce(false);
+    expect(await autoSetupLocalDrupal(deps)).toEqual({
+      status: "skipped",
+      reason: "cinatra-drupal-1 not running (start the development services of the drupal-mcp-connector folder, see cinatra/dev/README.md there)",
+    });
+  });
+
   it("Nango ABSENT on localhost → routes to the no-Nango fallback (persists + pushes config); NEVER skips", async () => {
     const t = makeDeps();
     t.isNangoConfigured.mockReturnValue(false);

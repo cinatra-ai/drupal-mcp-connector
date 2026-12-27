@@ -539,7 +539,7 @@ async function autoSetupLocalDrupalBody(
   if (!helpers.probeDockerContainer(LOCAL_DRUPAL.containerName)) {
     return {
       status: "skipped",
-      reason: `${LOCAL_DRUPAL.containerName} not running (run docker compose --profile drupal up -d)`,
+      reason: `${LOCAL_DRUPAL.containerName} not running (start the development services of the drupal-mcp-connector folder, see cinatra/dev/README.md there)`,
     };
   }
   // Resilient reachability: the container is up + `drush`-ready (the readiness

@@ -76,6 +76,7 @@
       "drupal_widget_auth": ["apiKey"]
     },
     "devSetup": "./src/dev-setup",
+    "devServices": "./cinatra/dev/services/compose.yml",
     "requestedHostPorts": [
       "nango",
       "capabilities"

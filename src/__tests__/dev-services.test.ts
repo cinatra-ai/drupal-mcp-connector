@@ -28,8 +28,11 @@ type Service = {
 
 const read = (path: string): string => readFileSync(join(__dirname, "../../cinatra/dev/services", path), "utf8");
 
+const composePath = "./cinatra/dev/services/compose.yml";
+const root = join(__dirname, "../..");
+
 // Merge keys on: Compose resolves `<<`, so a port that arrives through one counts.
-const file = parse(read("compose.yml"), { merge: true }) as { include?: unknown; services: Record<string, Service> };
+const file = parse(readFileSync(join(root, composePath), "utf8"), { merge: true }) as { include?: unknown; services: Record<string, Service> };
 const { services } = file;
 
 /** A value with every `${NAME:-default}` and `${NAME-default}` replaced by its default. */
@@ -84,6 +87,11 @@ const DRUPAL = "drupal@sha256:19d937805c0ad5e5dde5750237633b5da5d367779ebb9b694b
 const MODULES = ["drupal/mcp_tools:1.0.0-beta19", "drupal/tool:1.0.0-beta12"];
 
 describe("cinatra/dev/services/compose.yml", () => {
+  it("is the file the manifest declares, so Cinatra's demo setup starts it", () => {
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    expect(manifest.cinatra.devServices).toBe(composePath);
+  });
+
   it("is complete in itself: no include and no extends", () => {
     expect(file.include).toBeUndefined();
     for (const [name, s] of Object.entries(services)) expect(s.extends, name).toBeUndefined();
