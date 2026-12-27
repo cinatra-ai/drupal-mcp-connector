@@ -92,6 +92,23 @@ describe("cinatra/dev/services/compose.yml", () => {
     expect(manifest.cinatra.devServices).toBe(composePath);
   });
 
+  it("uses the manifest's development overrides for the container prefix and ports", () => {
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    const source = readFileSync(join(root, "cinatra/dev/services/compose.yml"), "utf8");
+    const variables = source.matchAll(/\$\{(\w+):-/g);
+    const names = new Set(Array.from(variables, (m) => m[1]).filter((key) =>
+      /^(?:CINATRA_EXT_|.*_DEV_(?:CONTAINER_PREFIX|HTTP_PORT|MCP_PORT)$)/.test(key),
+    ));
+    const declared = Object.entries(manifest.cinatra.envOverrides).filter(([, target]) =>
+      String(target).startsWith("settings:dev"),
+    );
+    expect(names).toEqual(new Set(declared.map(([key]) => key)));
+    expect(Object.fromEntries(declared)).toEqual({
+      "CINATRA_EXT_CINATRA_HAI_SDRUPAL_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX": "settings:devContainerPrefix",
+      "CINATRA_EXT_CINATRA_HAI_SDRUPAL_HMCP_HCONNECTOR__DEV_HTTP_PORT": "settings:devHttpPort",
+    });
+  });
+
   it("is complete in itself: no include and no extends", () => {
     expect(file.include).toBeUndefined();
     for (const [name, s] of Object.entries(services)) expect(s.extends, name).toBeUndefined();

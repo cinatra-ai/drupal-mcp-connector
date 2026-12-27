@@ -2,11 +2,11 @@
 // #978 wave W-D) — the Drupal block relocated VERBATIM-in-behavior from the
 // host's `src/lib/dev-auto-setup.ts` behind the `cinatra.devSetup` manifest
 // hook. The host's dev-only shell invokes `runDevSetup(ctx)` idempotently on
-// every dev boot; the docker fixture itself (`docker/drupal`, entrypoint)
-// stays host-side as the integration harness.
+// every dev boot. The host resolves the same container prefix and HTTP port
+// that Docker Compose reads for the connector's development services.
 //
 // Goal: after a fresh `pnpm dev` (or `cinatra setup dev`) with the local
-// docker Drupal (http://localhost:8082) running, the assistant can read/write
+// docker Drupal (by default http://localhost:8082) running, the assistant can read/write
 // Drupal without ANY manual configuration on either side.
 //
 // Idempotent. Soft-fails (returns a status object) — never throws — so app
@@ -47,8 +47,11 @@ type DrupalDevSaveMember = {
   devSaveInstance?(input: DrupalDevSaveInput): Promise<{ id: string }>;
 };
 
+type DevSite = { containerName: string; siteUrl: string };
+
 /** The narrow host-service slice this hook consumes (all resolved at run time). */
 export type DrupalDevSetupDeps = {
+  site?: DevSite;
   drupal: Pick<
     HostDrupalMcpService,
     "listInstances" | "saveInstance" | "devPersistLocalInstanceUnvalidated" | "devProbeWithBearer" | "devInvalidateProbeCache"
@@ -70,16 +73,16 @@ export type DrupalDevSetupDeps = {
  * so credential material never passes through shell interpolation). Throws a
  * FIXED-label error on a non-zero exit — never the raw output/argv.
  */
-function drushExec(helpers: ExtensionDevSetupHelpers, args: string[]): void {
-  const r = helpers.dockerExecCapture(LOCAL_DRUPAL.containerName, ["drush", "--root=/drupal/web", ...args]);
+function drushExec(helpers: ExtensionDevSetupHelpers, site: DevSite, args: string[]): void {
+  const r = helpers.dockerExecCapture(site.containerName, ["drush", "--root=/drupal/web", ...args]);
   if (r.code !== 0) {
     throw new Error(`drush ${args[0] ?? ""} failed (exit ${r.code})`);
   }
 }
 
 /** Capture-mode drush exec (combined stdout+stderr) for porcelain reads. */
-function drushExecCapture(helpers: ExtensionDevSetupHelpers, args: string[]): { code: number; out: string } {
-  return helpers.dockerExecCapture(LOCAL_DRUPAL.containerName, ["drush", "--root=/drupal/web", ...args]);
+function drushExecCapture(helpers: ExtensionDevSetupHelpers, site: DevSite, args: string[]): { code: number; out: string } {
+  return helpers.dockerExecCapture(site.containerName, ["drush", "--root=/drupal/web", ...args]);
 }
 
 /**
@@ -138,9 +141,9 @@ function saveDevInstance(deps: DrupalDevSetupDeps, input: DrupalDevSaveInput): P
  * Mint a fresh Drupal `mcp_tools_remote` Bearer via drush, returning the opaque
  * key or null on any failure. Never throws; never logs the key.
  */
-function mintDrupalRemoteKey(helpers: ExtensionDevSetupHelpers): string | null {
+function mintDrupalRemoteKey(helpers: ExtensionDevSetupHelpers, site: DevSite): string | null {
   try {
-    const r = drushExecCapture(helpers, [
+    const r = drushExecCapture(helpers, site, [
       "mcp-tools:remote-key-create",
       `--label=${DRUPAL_REMOTE_KEY_LABEL}`,
       "--scopes=read,write",
@@ -195,7 +198,7 @@ export async function ensureDrupalRemoteKeyReconciled(
   const providerConfigKey = deps.nango.providerConfigKeys.drupal;
 
   const rotate = async (reason: string): Promise<DrupalReconcileOutcome> => {
-    const minted = mintDrupalRemoteKey(deps.helpers);
+    const minted = mintDrupalRemoteKey(deps.helpers, deps.site ?? LOCAL_DRUPAL);
     if (!minted) {
       // Mint failed — keep the existing stored credential untouched.
       return { working: false, rotated: false, note: `mint-failed (${reason}; kept existing)` };
@@ -291,11 +294,12 @@ export async function ensureDrupalRemoteKeyReconciled(
  * the passed legacy UUID when the dev mint is unavailable.
  */
 function pushDrupalWidgetConfig(deps: DrupalDevSetupDeps, widgetApiKey: string, instanceId: string): void {
-  const key = deps.mintDevConnectCredential("drupal", LOCAL_DRUPAL.siteUrl) || widgetApiKey;
-  drushExec(deps.helpers, ["config:set", "cinatra.settings", "cinatra_url", deps.browserBaseUrl, "-y"]);
-  drushExec(deps.helpers, ["config:set", "cinatra.settings", "api_key", key, "-y"]);
-  drushExec(deps.helpers, ["config:set", "cinatra.settings", "instance_id", instanceId, "-y"]);
-  drushExec(deps.helpers, ["cr"]);
+  const site = deps.site ?? LOCAL_DRUPAL;
+  const key = deps.mintDevConnectCredential("drupal", site.siteUrl) || widgetApiKey;
+  drushExec(deps.helpers, site, ["config:set", "cinatra.settings", "cinatra_url", deps.browserBaseUrl, "-y"]);
+  drushExec(deps.helpers, site, ["config:set", "cinatra.settings", "api_key", key, "-y"]);
+  drushExec(deps.helpers, site, ["config:set", "cinatra.settings", "instance_id", instanceId, "-y"]);
+  drushExec(deps.helpers, site, ["cr"]);
 }
 
 /**
@@ -317,7 +321,8 @@ export async function wireLocalDrupalWithoutNango(
   deps: DrupalDevSetupDeps,
   widgetApiKey: string,
 ): Promise<ExtensionDevSetupStatus> {
-  const existing = (await deps.drupal.listInstances()).find((i) => i.siteUrl === LOCAL_DRUPAL.siteUrl);
+  const site = deps.site ?? LOCAL_DRUPAL;
+  const existing = (await deps.drupal.listInstances()).find((i) => i.siteUrl === site.siteUrl);
 
   let instanceId: string;
   let created: boolean;
@@ -327,7 +332,7 @@ export async function wireLocalDrupalWithoutNango(
     const persisted = await persist({
       id: existing?.id,
       name: existing?.name ?? LOCAL_DRUPAL.instanceName,
-      siteUrl: LOCAL_DRUPAL.siteUrl,
+      siteUrl: site.siteUrl,
     });
     instanceId = persisted.id;
     created = !existing;
@@ -352,10 +357,10 @@ export async function wireLocalDrupalWithoutNango(
 
   const note = "widget wired; MCP remote-key unconfigured (no Nango)";
   return created
-    ? { status: "created", siteUrl: LOCAL_DRUPAL.siteUrl, detail: `instance ${instanceId} (${note})` }
+    ? { status: "created", siteUrl: site.siteUrl, detail: `instance ${instanceId} (${note})` }
     : {
         status: "already-wired",
-        siteUrl: LOCAL_DRUPAL.siteUrl,
+        siteUrl: site.siteUrl,
         detail: `instance ${instanceId} (config re-pushed; ${note})`,
       };
 }
@@ -465,13 +470,14 @@ function ensureReportedOk(out: string): boolean {
 export async function ensureLocalDevSite(
   helpers: ExtensionDevSetupHelpers,
   options: DevSiteLegOptions = {},
+  site: DevSite = LOCAL_DRUPAL,
 ): Promise<DevSiteLegOutcome> {
   const attempts = wholeOr(options.attempts, DEV_SITE_WAIT.attempts);
   const intervalMs = wholeOr(options.intervalMs, DEV_SITE_WAIT.intervalMs);
   const budgetMs = wholeOr(options.budgetMs, DEV_SITE_WAIT.budgetMs);
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;
-  const exec = (argv: string[]) => helpers.dockerExecCapture(LOCAL_DRUPAL.containerName, argv);
+  const exec = (argv: string[]) => helpers.dockerExecCapture(site.containerName, argv);
   const drush = (seconds: number, args: string[]) => exec(bounded(seconds, ["drush", "--root=/drupal/web", ...args]));
   const T = DEV_SITE_STEP_TIMEOUT_S;
   try {
@@ -535,11 +541,11 @@ export async function autoSetupLocalDrupal(
 async function autoSetupLocalDrupalBody(
   deps: DrupalDevSetupDeps,
 ): Promise<ExtensionDevSetupStatus> {
-  const { helpers } = deps;
-  if (!helpers.probeDockerContainer(LOCAL_DRUPAL.containerName)) {
+  const { helpers, site = LOCAL_DRUPAL } = deps;
+  if (!helpers.probeDockerContainer(site.containerName)) {
     return {
       status: "skipped",
-      reason: `${LOCAL_DRUPAL.containerName} not running (start the development services of the drupal-mcp-connector folder, see cinatra/dev/README.md there)`,
+      reason: `${site.containerName} not running (start the development services of the drupal-mcp-connector folder, see cinatra/dev/README.md there)`,
     };
   }
   // Resilient reachability: the container is up + `drush`-ready (the readiness
@@ -548,10 +554,10 @@ async function autoSetupLocalDrupalBody(
   // bounded backoff and accept ANY HTTP answer (a fresh Drupal serves a
   // redirect / non-2xx before it stabilises) instead of skipping on the first
   // miss. Soft-skip only after the whole window is exhausted.
-  if (!(await helpers.probeHttpReachableWithRetry(LOCAL_DRUPAL.siteUrl + "/"))) {
+  if (!(await helpers.probeHttpReachableWithRetry(site.siteUrl + "/"))) {
     return {
       status: "skipped",
-      reason: `${LOCAL_DRUPAL.siteUrl} not reachable (after bounded retries; Apache may still be settling)`,
+      reason: `${site.siteUrl} not reachable (after bounded retries; Apache may still be settling)`,
     };
   }
 
@@ -563,7 +569,7 @@ async function autoSetupLocalDrupalBody(
   // a missing/empty bind mount yields a non-zero `test -f` and the SAME clean
   // skip. `test` is a POSIX sh builtin, so this has no coreutils dependency.
   if (
-    helpers.dockerExecCapture(LOCAL_DRUPAL.containerName, [
+    helpers.dockerExecCapture(site.containerName, [
       "sh",
       "-c",
       "test -f /drupal/web/modules/custom/cinatra/cinatra.module",
@@ -578,7 +584,7 @@ async function autoSetupLocalDrupalBody(
   // The development-site leg (cinatra#4226/#4227) runs here, after the module
   // probe. The wiring below runs whatever the leg returned; a throwing log
   // call does not skip it.
-  const devSite = await ensureLocalDevSite(helpers);
+  const devSite = await ensureLocalDevSite(helpers, {}, site);
   try {
     deps.log(
       devSite.state === "armed"
@@ -607,7 +613,7 @@ function withDevSiteOutcome(status: ExtensionDevSetupStatus, devSite: DevSiteLeg
 
 /** The instance and widget wiring after the probes. */
 async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<ExtensionDevSetupStatus> {
-  const { helpers } = deps;
+  const { helpers, site = LOCAL_DRUPAL } = deps;
 
   // Cinatra-side: generate or reuse the UUID-pair api_key (lives in
   // connector_config:drupal_widget_auth). This is the WIDGET Bearer (the
@@ -616,7 +622,7 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
   // Bearer). The Nango `cinatra-drupal` connection must hold the LATTER.
   const auth = deps.widgetAuth.read() ?? deps.widgetAuth.generate();
 
-  const isLocalhostDrupal = helpers.isLocalhostUrl(LOCAL_DRUPAL.siteUrl);
+  const isLocalhostDrupal = helpers.isLocalhostUrl(site.siteUrl);
 
   // The host's validated `saveInstance` REQUIRES Nango (it imports +
   // readback-verifies a remote-key Bearer into the Nango vault). When Nango is
@@ -637,14 +643,14 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
   // Bearer (NOT the widget UUID — that historical value was the split-brain
   // bug); if the mint is unavailable, soft-skip the create this boot rather
   // than persist a wrong credential.
-  const existing = (await deps.drupal.listInstances()).find((i) => i.siteUrl === LOCAL_DRUPAL.siteUrl);
+  const existing = (await deps.drupal.listInstances()).find((i) => i.siteUrl === site.siteUrl);
   let instanceId: string;
   let created: boolean;
   if (existing) {
     instanceId = existing.id;
     created = false;
   } else {
-    const seedBearer = mintDrupalRemoteKey(helpers);
+    const seedBearer = mintDrupalRemoteKey(helpers, site);
     if (!seedBearer) {
       return {
         status: "skipped",
@@ -656,7 +662,7 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
     try {
       const saved = await saveDevInstance(deps, {
         name: LOCAL_DRUPAL.instanceName,
-        siteUrl: LOCAL_DRUPAL.siteUrl,
+        siteUrl: site.siteUrl,
         mcpApiKey: seedBearer,
       });
       instanceId = saved.id;
@@ -673,7 +679,7 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
   let reconcile = await ensureDrupalRemoteKeyReconciled(deps, {
     instanceId,
     instanceName: existing?.name ?? LOCAL_DRUPAL.instanceName,
-    siteUrl: LOCAL_DRUPAL.siteUrl,
+    siteUrl: site.siteUrl,
     widgetApiKey: auth.apiKey,
   });
 
@@ -707,13 +713,13 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
       // outage, not a genuine first-time import. Do NOT mint. Keep soft-warn.
     }
     if (nangoWriteable) {
-      const minted = mintDrupalRemoteKey(helpers);
+      const minted = mintDrupalRemoteKey(helpers, site);
       if (minted) {
         try {
           await saveDevInstance(deps, {
             id: instanceId,
             name: existing.name,
-            siteUrl: LOCAL_DRUPAL.siteUrl,
+            siteUrl: site.siteUrl,
             mcpApiKey: minted,
           });
           reconcile = {
@@ -744,7 +750,7 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
   // host that saved the row and then rejected may have bound it.
   if (existing && !reconcile.rotated && typeof deps.drupal.devSaveInstance === "function") {
     try {
-      await deps.drupal.devSaveInstance({ id: instanceId, name: existing.name, siteUrl: LOCAL_DRUPAL.siteUrl });
+      await deps.drupal.devSaveInstance({ id: instanceId, name: existing.name, siteUrl: site.siteUrl });
     } catch {
       deps.log("instance re-bind to the dev owner failed (the row may or may not be bound; the next boot retries).");
     }
@@ -776,10 +782,10 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
       : `remote-key unconfirmed (${reconcile.note ?? "unknown"})`;
 
   return created
-    ? { status: "created", siteUrl: LOCAL_DRUPAL.siteUrl, detail: `instance ${instanceId} (${reconcileNote})` }
+    ? { status: "created", siteUrl: site.siteUrl, detail: `instance ${instanceId} (${reconcileNote})` }
     : {
         status: "already-wired",
-        siteUrl: LOCAL_DRUPAL.siteUrl,
+        siteUrl: site.siteUrl,
         detail: `instance ${instanceId} (config re-pushed; ${reconcileNote})`,
       };
 }
@@ -819,9 +825,33 @@ function isNangoSystemSurface(impl: unknown): impl is NangoSystemSurface {
 // The hook
 // ---------------------------------------------------------------------------
 
+function resolveDevOverrides(ctx: ExtensionDevSetupContext): Record<string, string> {
+  try {
+    const config = resolveImpl(ctx, "@cinatra-ai/host:connector-config") as
+      | { resolveEnvOverrides?(packageName: string): Record<string, string> }
+      | undefined;
+    return config?.resolveEnvOverrides?.("@cinatra-ai/drupal-mcp-connector") ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function validPort(port: string): boolean {
+  return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+}
+
 /** The `cinatra.devSetup` entry point the host's dev-only shell invokes. */
 export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<ExtensionDevSetupStatus> {
   try {
+    const overrides = resolveDevOverrides(ctx);
+    const { devContainerPrefix, devHttpPort } = overrides;
+    if (devHttpPort && !validPort(devHttpPort)) {
+      return { status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SDRUPAL_HMCP_HCONNECTOR__DEV_HTTP_PORT" };
+    }
+    const site: DevSite = {
+      containerName: devContainerPrefix ? `${devContainerPrefix}-1` : LOCAL_DRUPAL.containerName,
+      siteUrl: devHttpPort ? `http://localhost:${devHttpPort}` : LOCAL_DRUPAL.siteUrl,
+    };
     const drupalImpl = resolveImpl(ctx, "@cinatra-ai/host:drupal-mcp");
     const widgetAuthImpl = resolveImpl(ctx, "@cinatra-ai/host:drupal-widget-auth");
     const nangoImpl = resolveImpl(ctx, "nango-system");
@@ -833,6 +863,7 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
       return { status: "skipped", reason: "host services unresolved (drupal-mcp / drupal-widget-auth / nango-system)" };
     }
     return await autoSetupLocalDrupal({
+      site,
       drupal: drupalImpl,
       widgetAuth: widgetAuthImpl,
       nango: nangoImpl,

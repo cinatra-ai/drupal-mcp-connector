@@ -11,16 +11,15 @@
 # of the database image:
 #   docker buildx imagetools inspect mariadb:11.4
 #
-# The connector's development hook (src/dev-setup.ts) looks for the container
-# `cinatra-drupal-1` and for port 8082. With another container prefix or port
-# the services run, and you add the site on the settings page.
+# The development hook follows the container prefix and HTTP port.
+# Set the same variables for Cinatra and Docker Compose.
 name: cinatra-drupal-dev
 
 services:
   # drupal/entrypoint.sh connects to this service by its name.
   drupal-db:
     image: mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0 # multi-arch
-    container_name: ${DRUPAL_DEV_CONTAINER_PREFIX:-cinatra-drupal}-db-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SDRUPAL_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-drupal}-db-1
     # LOOPBACK ONLY: the passwords below are known to everybody.
     ports:
       - "127.0.0.1:${DRUPAL_DEV_DB_PORT:-3308}:3306"
@@ -38,7 +37,7 @@ services:
       retries: 20
 
   drupal:
-    container_name: ${DRUPAL_DEV_CONTAINER_PREFIX:-cinatra-drupal}-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SDRUPAL_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-drupal}-1
     # The image has Drush and the contributed modules built in
     # (drupal/Dockerfile). `pull_policy: build` keeps an image of the same name
     # in a registry out.
@@ -48,12 +47,12 @@ services:
     pull_policy: build
     # LOOPBACK ONLY: the administrator's password is known to everybody.
     ports:
-      - "127.0.0.1:${DRUPAL_DEV_HTTP_PORT:-8082}:80"
+      - "127.0.0.1:${CINATRA_EXT_CINATRA_HAI_SDRUPAL_HMCP_HCONNECTOR__DEV_HTTP_PORT:-8082}:80"
     environment:
       DRUPAL_ADMIN_USER: admin
       DRUPAL_ADMIN_PASS: ${DRUPAL_DEV_ADMIN_PASSWORD:-cinatra}
       DRUPAL_DB_PASSWORD: ${DRUPAL_DEV_DB_PASSWORD:-drupal}
-      DRUPAL_SITE_URL: http://localhost:${DRUPAL_DEV_HTTP_PORT:-8082}
+      DRUPAL_SITE_URL: http://localhost:${CINATRA_EXT_CINATRA_HAI_SDRUPAL_HMCP_HCONNECTOR__DEV_HTTP_PORT:-8082}
       # Where the Cinatra module sends its server-side calls. Inside the
       # container `localhost` is the container, so they go to this machine.
       CINATRA_BASE_URL: ${DRUPAL_DEV_CINATRA_URL:-http://host.docker.internal:3000}

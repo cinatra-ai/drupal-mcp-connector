@@ -143,6 +143,10 @@
       }
     },
     "consumes": [],
+    "envOverrides": {
+      "CINATRA_EXT_CINATRA_HAI_SDRUPAL_HMCP_HCONNECTOR__DEV_CONTAINER_PREFIX": "settings:devContainerPrefix",
+      "CINATRA_EXT_CINATRA_HAI_SDRUPAL_HMCP_HCONNECTOR__DEV_HTTP_PORT": "settings:devHttpPort"
+    },
     "mcpPrimitivePrefixes": ["drupal_"],
     "connectionKeys": ["drupal"],
     "uiSurface": "bundled-react"
