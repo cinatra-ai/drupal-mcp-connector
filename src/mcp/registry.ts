@@ -69,7 +69,6 @@ import {
   nodeCreateDraftSchema,
   nodePublishSchema,
   nodeReadForEditSchema,
-  drupalContentEditorRunSchema,
 } from "./handlers";
 
 // ---------------------------------------------------------------------------
@@ -117,11 +116,6 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
       "Publish a draft Drupal node. Converts nodeId string to integer nid and calls mcp_publish_content with publish:true. With expectedBinding from drupal_node_read_for_edit it publishes the unpublished page through the Cinatra module only if the page is unchanged since that read (a changed page is refused with node_changed); with fields as well it writes them and publishes in one save.",
     inputSchema: nodePublishSchema,
   },
-  drupal_content_editor_run: {
-    description:
-      "Edit a Drupal node using natural language instructions. Dispatches to the drupal-content-editor WayFlow agent which handles the draft-revision workflow automatically. Returns { nodeId, changes: [{ field, before, after }] } or { result: <text> } if the agent's reply isn't JSON. Requires the wayflow-drupal-content-editor container to be running (docker compose --profile drupal up).",
-    inputSchema: drupalContentEditorRunSchema,
-  },
 };
 
 // ---------------------------------------------------------------------------
@@ -141,8 +135,8 @@ const OUTWARD = { outward: {} };
 // cinatra#4515: `drupal_node_get` and `drupal_node_list` state the opposite,
 // `outward: "none"`: they only read pages from the site and change nothing,
 // there or in this instance. `drupal_status` and `drupal_instances_list` state
-// it too: they read this instance's own instance rows (the credential binding
-// is redacted) and make no call to a site. The statement lets the host tell
+// it too. Status reads local configuration and the list returns public fields
+// for authorized sites. Neither contacts a site. The statement lets the host tell
 // "does not act outward" from "nothing stated". It is a statement, not a
 // permission: the host still decides the tool by its own rules. A host older
 // than SDK ABI 2.9.0 cannot read the value and holds the tool during an agent
@@ -229,14 +223,6 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
   const handlers = createDrupalPrimitiveHandlers();
 
   for (const [name, handler] of Object.entries(handlers)) {
-    // cinatra#246: NEVER expose the content-editor RELAY as an MCP tool. It is
-    // a dispatch primitive (it sends an A2A task to the drupal-content-editor
-    // agent), not a CMS read/write capability. When the leaf agent has the
-    // cinatra MCP server injected it would otherwise see `drupal_content_editor_run`
-    // in tools/list and call it — re-dispatching itself (observed: recursive
-    // mcp_call -> 504). The host relays to the agent directly via
-    // dispatchContentEditorViaA2A; this name must not be a model-visible tool.
-    if (name === "drupal_content_editor_run") continue;
     const meta =
       TOOL_META[name] ?? {
         description: name,
@@ -257,14 +243,8 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
         const result = await handler({
           primitiveName: name,
           input,
-          // cinatra#409: this synthetic literal is NO LONGER an authorization
-          // input. Write authz is enforced inside the handler via the host dep
-          // `requireInstanceWriteAuthority`, which derives the trusted user
-          // actor host-side from the active MCP request frame
-          // (mcpRequestContextStorage) — NEVER from this field or from tool
-          // input. `request.actor` is typed `unknown` by the SDK and is kept
-          // here only to satisfy the ExtensionPrimitiveRequest shape; nothing
-          // in the handlers reads it for an authorization decision.
+          // The SDK requires this field. For node access and instance listing
+          // the host derives the person from the active request context.
           actor: { actorType: "model", source: "agent" },
           mode: "agentic",
         });

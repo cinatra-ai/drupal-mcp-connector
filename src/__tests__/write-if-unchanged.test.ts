@@ -17,7 +17,7 @@ import { callDrupalMcp, listDrupalMcpToolNames } from "../lib/drupal-mcp-client"
 import { createDrupalPrimitiveHandlers, nodeUpdateSchema, nodePublishSchema, nodeCreateDraftSchema } from "../mcp/handlers";
 import { z } from "zod";
 import { registerDrupalPrimitives } from "../mcp/registry";
-import { registerDrupalConnector } from "../deps";
+import { getDrupalDeps, registerDrupalConnector } from "../deps";
 import { register } from "../register";
 import { MODULE_READ_REVISION as READER, MODULE_WRITE_DRAFT as DRAFT_WRITER, PROTECTED_DRAFT_CONTRACT, type StoredFieldItems } from "../integration/module-protected-draft";
 import {
@@ -39,7 +39,7 @@ const ALL_TOOLS = [READER, DRAFT_WRITER, WRITE_UNPUBLISHED, PUBLISH_UNPUBLISHED]
 const THIRD_PARTY = ["mcp_update_content", "mcp_publish_content", "mcp_jsonapi_list_entities", "mcp_tools_get_recent_content", "mcp_create_content"];
 
 function deps() {
-  registerDrupalConnector({ decodeCursor: () => 0, buildListPage: (items, total) => ({ items, total }), dispatchContentEditor: async () => "{}", buildNangoBearerHeader: async () => ({ Authorization: "Bearer unit" }), listMcpInstances: () => [instance], probeMcp: async () => "registered", resolveMcpServerUrl: (s) => s, isPrivateUrl: () => false, isNangoConfigured: () => true, getApiStatus: async () => ({ instanceCount: 1, instances: [] }), saveInstance: vi.fn(), deleteInstance: vi.fn(), listInstanceStatuses: async () => [], requireInstanceWriteAuthority: authority });
+  registerDrupalConnector({ decodeCursor: () => 0, buildListPage: (items, total) => ({ items, total }), buildNangoBearerHeader: async () => ({ Authorization: "Bearer unit" }), listMcpInstances: () => [instance], probeMcp: async () => "registered", resolveMcpServerUrl: (s) => s, isPrivateUrl: () => false, isNangoConfigured: () => true, getApiStatus: async () => ({ instanceCount: 1, instances: [] }), saveInstance: vi.fn(), deleteInstance: vi.fn(), listInstanceStatuses: async () => [], requireInstanceWriteAuthority: authority });
 }
 
 type Route = { read?: Record<string, unknown>; secondRead?: Record<string, unknown>; writeFailure?: string; writeThrows?: string; writeResult?: Record<string, unknown>; fields?: StoredFieldItems };
@@ -106,7 +106,9 @@ describe("drupal_node_read_for_edit", () => {
     for (const c of calls()) expect(c[2]).not.toHaveProperty("revision_id");
     // The read gates on the site's tool list (the module reader) once.
     expect(listDrupalMcpToolNames).toHaveBeenCalledTimes(1);
-    expect(authority).not.toHaveBeenCalled();
+    expect(authority.mock.calls).toEqual([[{ instanceId: "site", primitiveName: "drupal_node_read_for_edit" }]]);
+    expect(authority).toHaveBeenCalledBefore(vi.mocked(listDrupalMcpToolNames));
+    expect(authority).toHaveBeenCalledBefore(vi.mocked(callDrupalMcp));
     expect(result).toEqual({
       instanceId: "site", nodeId: "7", nid: 7, uuid: "uuid-7", language: "de", published: false,
       fields: { title: "Old", body: "Old body" },
@@ -670,7 +672,8 @@ describe("through the registered MCP server", () => {
   // the module's comparison of the page values stands between it and a save.
   it("accepts a binding rewritten consistently to another instance the caller may write: no authentication", async () => {
     const clone = { ...instance, id: "clone", name: "Clone", siteUrl: "https://clone.example.test", nangoConnectionId: "clone", updatedAt: "2026-11-03T00:00:00.000Z" };
-    registerDrupalConnector({ decodeCursor: () => 0, buildListPage: (items, total) => ({ items, total }), dispatchContentEditor: async () => "{}", buildNangoBearerHeader: async () => ({ Authorization: "Bearer unit" }), listMcpInstances: () => [instance, clone], probeMcp: async () => "registered", resolveMcpServerUrl: (u) => u, isPrivateUrl: () => false, isNangoConfigured: () => true, getApiStatus: async () => ({ instanceCount: 2, instances: [] }), saveInstance: vi.fn(), deleteInstance: vi.fn(), listInstanceStatuses: async () => [], requireInstanceWriteAuthority: authority });
+    registerDrupalConnector({ decodeCursor: () => 0, buildListPage: (items, total) => ({ items, total }), buildNangoBearerHeader: async () => ({ Authorization: "Bearer unit" }), listMcpInstances: () => [instance, clone], probeMcp: async () => "registered", resolveMcpServerUrl: (u) => u, isPrivateUrl: () => false, isNangoConfigured: () => true, getApiStatus: async () => ({ instanceCount: 2, instances: [] }), saveInstance: vi.fn(), deleteInstance: vi.fn(), listInstanceStatuses: async () => [], requireInstanceWriteAuthority: authority });
+    getDrupalDeps().listAuthorizedMcpInstances = async () => [instance, clone];
     try {
       const listed = (JSON.parse((await toolsCall("drupal_instances_list", {})).text) as { id: string; siteUrl: string; updatedAt: string }[]).find((i) => i.id === "clone");
       expect(listed).toBeDefined();

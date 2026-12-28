@@ -60,7 +60,7 @@ describe("register(ctx) — transport-DI deps binding (Stage 3)", () => {
     expect(listInstances).toHaveBeenCalledTimes(1);
   });
 
-  it("wires the actor-scoped lister against a post-cutover host AND fails closed against a pre-cutover host", async () => {
+  it("forwards the authorized list and rejects if the host omits the lister", async () => {
     // Post-cutover host: drupal-mcp service publishes `listAuthorizedInstances`.
     const authorized = [
       {
@@ -97,8 +97,7 @@ describe("register(ctx) — transport-DI deps binding (Stage 3)", () => {
     // The actor-scoped lister NEVER consults the global unscoped listInstances.
     expect(listInstances).not.toHaveBeenCalled();
 
-    // Pre-cutover host: `listAuthorizedInstances` ABSENT → the dep fails closed
-    // (returns []) at call time, NEVER falling back to the global listInstances.
+    // A missing lister must be distinguishable from an empty authorized list.
     _resetDrupalDepsForTests();
     const legacyListInstances = vi.fn(() => authorized);
     activateWithServices({
@@ -109,7 +108,7 @@ describe("register(ctx) — transport-DI deps binding (Stage 3)", () => {
         isPrivateUrl: vi.fn(),
       },
     });
-    await expect(getDrupalDeps().listAuthorizedMcpInstances!()).resolves.toEqual([]);
+    await expect(getDrupalDeps().listAuthorizedMcpInstances!()).rejects.toThrow(/listAuthorizedInstances is unavailable/);
     expect(legacyListInstances).not.toHaveBeenCalled();
   });
 

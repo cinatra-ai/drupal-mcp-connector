@@ -437,7 +437,6 @@ function registerDepsForWireProof() {
       total,
       nextCursor: offset + limit < total ? String(offset + limit) : undefined,
     }),
-    dispatchContentEditor: vi.fn(async () => ""),
     buildNangoBearerHeader,
     listMcpInstances: () => [],
     probeMcp: async () => "registered" as const,

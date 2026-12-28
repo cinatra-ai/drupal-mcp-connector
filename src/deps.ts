@@ -5,14 +5,6 @@
 // concrete impls at boot via `registerDrupalConnector(deps)`. Runtime callers
 // resolve them via `getDrupalDeps()`. Surfaces:
 //   - pagination       — `@/lib/mcp-pagination` (decodeCursor / buildListPage).
-//   - dispatchContentEditor — A2A blocking dispatch to the
-//                         wayflow-drupal-content-editor agent. The host helper
-//                         mints the A2A bearer (buildA2aBearerToken("openai")),
-//                         opens the external A2A client, sends the task, walks
-//                         task.history, and returns the agent's reply TEXT. The
-//                         connector keeps only the stripCodeFences + JSON.parse
-//                         of that text (so the @cinatra-ai/a2a + @cinatra-ai/llm
-//                         runtime edges live host-side, not here).
 //   - buildNangoBearerHeader — Nango-vault bearer header for the Drupal MCP
 //                         HTTP client (host-sourced from the nango-connector
 //                         extension) so this connector carries no
@@ -32,86 +24,6 @@
 // action-guard + apollo/gemini deps + email-connector registry.)
 
 type ListPage<T> = { items: T[]; total: number; nextCursor?: string };
-
-/**
- * A2A blocking-dispatch surface. The host helper builds the A2A bearer
- * (`buildA2aBearerToken("openai")`), opens the external A2A client, sends a
- * single text-mode task carrying `payload`, walks `task.history` for the last
- * agent/assistant message, and resolves with that message's concatenated text.
- * The connector does the `stripCodeFences` + `JSON.parse` itself.
- */
-export type DrupalDispatchContentEditorInput = {
-  /** Resolved A2A endpoint for the wayflow-drupal-content-editor agent. */
-  agentUrl: string;
-  /**
-   * Opaque JSON-serializable payload forwarded as the A2A message text. The
-   * connector passes the validated `input` OBJECT; the host serializes it when
-   * it builds the A2A task text. SAME shape as the WordPress connector's seam
-   * (#72 content-editor payload-contract parity) so the host binds ONE shared
-   * helper for both.
-   */
-  payload: unknown;
-  /** Blocking budget in ms (the connector passes 300_000 to align with /chat). */
-  timeoutMs: number;
-  /**
-   * npm package name of the content-editor agent (cinatra#246). The host uses
-   * it to resolve the agent template and pre-create a real `agent_run` row
-   * bound to the deployment's identity, so the downstream `/api/mcp` CMS write
-   * is authorized through the production agent-run OBO path (not the dev-admin
-   * bypass). Always `@cinatra-ai/drupal-agent` for this connector.
-   */
-  packageName: string;
-  /**
-   * S5 delegated-widget OBO override (cinatra public-site-widget path). Set by
-   * `drupal_content_editor_run` ONLY when the active turn is driven by a trusted
-   * `public_site_widget` delegated actor (§5 G1/G4 of the S5-W1
-   * OBO-widget-principal design). When present, the host binding MUST forward it
-   * verbatim to `dispatchContentEditorViaA2A` so the carrier `agent_run` is
-   * created AS THE END USER (`runBy`) against the SERVER-PINNED `instanceId`,
-   * with `sourceType:"public_site_widget"` stamped so the downstream bridge
-   * suppresses the platform-admin bypass and the CMS write authorizes on the
-   * per-instance write-authority gate — never install/single-tenant/anonymous
-   * identity, no privilege widening. ABSENT on the normal (non-widget) agent
-   * path → the dispatch is byte-identical to today (production agent-run OBO). */
-  actorOverride?: WidgetActorOverride;
-};
-
-/**
- * The delegated-widget OBO override the content-editor dispatch carries on the
- * `public_site_widget` path. Field-for-field the shape the host dispatch seam
- * (`src/lib/host-content-editor-dispatch.ts`, cinatra#408) already accepts, so
- * the host binding threads it straight through with no re-mapping:
- *   • `runBy`      — the authenticated END-USER id (never the install identity).
- *   • `orgId`      — the widget user's org scope.
- *   • `instanceId` — the SERVER-PINNED canonical instance (verified-origin
- *                    re-pin); the write target, never a model-forgeable value.
- *   • `sourceType` — fixed `"public_site_widget"` discriminator.
- */
-export type WidgetActorOverride = {
-  runBy: string;
-  orgId: string;
-  instanceId: string;
-  sourceType: "public_site_widget";
-};
-
-/**
- * Trusted delegated-widget actor context for the ACTIVE MCP request frame
- * (cinatra S5-W1). Resolved host-side from the SAME trusted frame
- * `requireInstanceWriteAuthority` reads (`resolveExtensionActorContext()`),
- * NEVER from connector tool input or the SDK `request.actor` field.
- */
-export type WidgetActorContext = {
-  /** Fixed discriminator — this turn is a `public_site_widget` delegation. A
-   * non-null context is ALWAYS a widget-delegated call by construction. */
-  delegation: "public_site_widget";
-  /** Authenticated END-USER id (the carrier run's `runBy`). */
-  runBy: string;
-  /** Org scope (the `cwu_` claim; never session-derived). */
-  orgId: string;
-  /** SERVER-PINNED canonical instance (verified-origin re-pin). The model's
-   * tool-arg `instanceId` MUST equal this or the write is refused. */
-  instanceId: string;
-};
 
 /**
  * Nango-vault bearer header builder. Mirrors
@@ -193,10 +105,7 @@ export type DrupalMcpInstanceStatus = {
 };
 
 /**
- * Per-user / per-connector-instance write-authority gate input (cinatra#409).
- *
- * The handler passes ONLY the non-identity coordinates of the write: which
- * `instanceId` the write targets and which `primitiveName` is being invoked.
+ * Node reads and writes pass only the instance ID and primitive name.
  * The CALLER IDENTITY IS NEVER PASSED HERE — the host implementation derives the
  * trusted actor (`userId`/subject = the carrier run's `runBy`, `orgId`,
  * `orgRole`, `platformRole`, `sourceType`) host-side from the active MCP request
@@ -204,66 +113,33 @@ export type DrupalMcpInstanceStatus = {
  * connector can never assert or forge identity through tool input.
  */
 export type RequireInstanceWriteAuthorityInput = {
-  /** The instance the write targets (the tool INPUT argument naming WHICH
+  /** The instance the node tool targets (the tool INPUT argument naming WHICH
    * instance). The host checks the trusted user holds the required `use` right
    * ON THIS instance via `requireConnectorAuthority(<pkg>, actor, {mode:"use",
    * instanceId})`; `enforceConnectorPolicy` keys on `actor.organizationId`, so a
    * different-org instance denies (no grant for that org's verified actor). */
   instanceId: string;
-  /** The write primitive name, for the audit row only (never an authz input). */
+  /** The node primitive name, for the audit row only (never an authz input). */
   primitiveName: string;
 };
 
 export interface DrupalConnectorDeps {
   decodeCursor: (cursor?: string) => number;
   buildListPage: <T>(items: T[], total: number, offset: number, limit: number) => ListPage<T>;
-  /** A2A blocking dispatch — returns the agent's reply text (host-bound). */
-  dispatchContentEditor: (input: DrupalDispatchContentEditorInput) => Promise<string>;
-  /**
-   * S5 delegated-widget OBO seam (cinatra S5-W1). Resolves the trusted
-   * `public_site_widget` delegated actor for the ACTIVE MCP request frame, or
-   * `null` on the normal (non-widget) agent path. Host-derived ONLY — the SAME
-   * trusted request frame `requireInstanceWriteAuthority` reads
-   * (`resolveExtensionActorContext()`), NEVER connector tool input or the SDK
-   * `request.actor` field.
-   *
-   * `drupal_content_editor_run` consumes it: when it returns a
-   * `public_site_widget` context the handler (a) FAIL-CLOSED asserts the model's
-   * tool-arg `instanceId` === the pinned `instanceId` (`instance_pin_mismatch`)
-   * — closing the model-chosen-instance loosening the LLM+MCP hop introduces —
-   * and (b) reconstructs `actorOverride {runBy, orgId, instanceId, sourceType:
-   * "public_site_widget"}` from THIS trusted actor (never route/tool state) and
-   * threads it into `dispatchContentEditor`.
-   *
-   * OPTIONAL for skew: a pre-S5 host that never mints a widget delegation leaves
-   * this UNBOUND; the handler's `?.() ?? null` then yields the non-widget path,
-   * byte-identical to today. CONTRACT: the CORE WAVE that introduces the
-   * `public_site_widget` MCP delegation MUST bind this resolver in the SAME
-   * change — otherwise a widget-delegated turn would silently run under the
-   * install identity instead of the end user (a parity gap, not a loosening).
-   */
-  resolveWidgetActor?: () => WidgetActorContext | null;
   /** Nango-vault bearer header for the Drupal MCP HTTP client (host-bound). */
   buildNangoBearerHeader: (
     input: DrupalNangoBearerHeaderInput,
   ) => Promise<{ Authorization: string } | null>;
-  // ---- external-MCP toolbox surfaces (host-bound; consumed by src/mcp/toolbox.ts) ----
+  // ---- Instance resolution and external-MCP toolbox ----
   /**
-   * ALL configured Drupal instances (host `@/lib/drupal-api` settings) — the
-   * GLOBAL, UNSCOPED list. This is NOT actor-aware: it carries every tenant's
-   * instance rows. It is safe ONLY for the in-process MCP primitive handlers,
-   * where the per-user / per-instance authorization gate
-   * (`requireInstanceWriteAuthority`) runs host-side on the trusted MCP request
-   * frame BEFORE any write. The external-MCP toolbox-injection path
-   * (`src/mcp/toolbox.ts`) MUST NOT use this — it would inject another tenant's
-   * credential-bearing MCP server into an LLM call with no actor check
-   * (confused-deputy authz bypass). The toolbox uses `listAuthorizedMcpInstances` instead.
+   * All configured instances, used by settings and for local instance lookup.
+   * Node tools await requireInstanceWriteAuthority before contacting the site.
+   * The listing tool and toolbox use listAuthorizedMcpInstances.
    */
   listMcpInstances: () => DrupalMcpInstance[];
   /**
-   * ACTOR-SCOPED instance list for the external-MCP toolbox-injection path.
-   * Returns ONLY the Drupal instances the TRUSTED requesting actor's org is
-   * entitled to `use`.
+   * The host lists the instances the requesting person may use for
+   * drupal_instances_list and the external MCP toolbox.
    *
    * AUTHORIZATION-AT-THE-CREDENTIAL-BOUNDARY: the toolbox builds a per-instance
    * Nango bearer header (another tenant's credential) and injects each reachable
@@ -281,11 +157,8 @@ export interface DrupalConnectorDeps {
    * matches the actor's org AND for which the actor holds the connector `use`
    * right (`requireConnectorAuthority(..., {mode:"use", instanceId})`).
    *
-   * FAIL-CLOSED CONTRACT: when NO trusted actor resolves (null `userId`/`orgId` —
-   * e.g. an unauthenticated/legacy call frame), the host impl returns `[]` (NO
-   * tools injected), never the global list. The toolbox additionally treats this
-   * dep being UNBOUND or not-a-function (old/skewed host) as deny — it injects
-   * nothing rather than fall back to the unscoped `listMcpInstances`.
+   * An empty result means no authorized instances. If the lister is missing
+   * or rejects, drupal_instances_list refuses and the toolbox injects nothing.
    */
   listAuthorizedMcpInstances?: () => Promise<DrupalMcpInstance[]>;
   /** Cached reachability probe of an instance's MCP endpoint (host-bound). */
@@ -311,13 +184,10 @@ export interface DrupalConnectorDeps {
   deleteInstance: (id: string) => Promise<void>;
   /** Per-instance MCP reachability statuses (host probe + Nango bearer). */
   listInstanceStatuses: () => Promise<DrupalMcpInstanceStatus[]>;
-  // ---- per-user write-authority gate (cinatra#409; host-bound) ----
+  // ---- Host authorization for node reads and writes ----
   /**
-   * WRITE AUTHZ — per-user / per-connector-instance entitlement gate. EVERY
-   * Drupal write primitive (`drupal_node_update`,
-   * `drupal_node_create_draft_revision`, `drupal_node_publish`) MUST `await`
-   * this BEFORE dispatching the write to `callDrupalMcp`. It THROWS on deny;
-   * resolving without throwing is the only "allow".
+   * Every node read and write awaits the host's per-instance use check
+   * before contacting Drupal. The host rejects a denied request.
    *
    * Host-side the impl: (a) resolves the trusted actor from the active MCP
    * request frame (`resolveExtensionActorContext()` / `resolveExtensionActorSummary()`
@@ -329,11 +199,7 @@ export interface DrupalConnectorDeps {
    * (already true post-#408 because `resolveAgentRunMcpActor` suppresses
    * platform_admin on that path); (e) emits the per-decision audit row.
    *
-   * FAIL-CLOSED CONTRACT: this dep is the handler's only authorization. If it is
-   * UNBOUND on an old host (`getDrupalDeps().requireInstanceWriteAuthority`
-   * absent) the writer MUST throw rather than write — see the handler guards. It
-   * is declared REQUIRED here; the handler additionally guards `typeof !==
-   * "function"` defensively so a skewed/partial binding still fails closed.
+   * Node tools also refuse if this required member is missing or not callable.
    */
   requireInstanceWriteAuthority: (
     input: RequireInstanceWriteAuthorityInput,
@@ -365,13 +231,13 @@ export function _resetDrupalDepsForTests(): void {
   _holder[DRUPAL_DEPS_KEY] = null;
 }
 
-/**
- * Configured instances, most-recently-updated first — the host's
- * `listDrupalInstances()` ordering, replicated connector-side over the
- * `listMcpInstances` rows (shared by the settings page and the MCP handlers).
- */
-export function listMcpInstancesSorted(): DrupalMcpInstance[] {
-  return [...getDrupalDeps().listMcpInstances()].sort((l, r) =>
+/** Match the host's listDrupalInstances ordering without changing its rows. */
+export function sortMcpInstances(instances: DrupalMcpInstance[]): DrupalMcpInstance[] {
+  return [...instances].sort((l, r) =>
     (r.updatedAt ?? "").localeCompare(l.updatedAt ?? ""),
   );
+}
+
+export function listMcpInstancesSorted(): DrupalMcpInstance[] {
+  return sortMcpInstances(getDrupalDeps().listMcpInstances());
 }

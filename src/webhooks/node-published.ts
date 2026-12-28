@@ -25,8 +25,7 @@ import { z } from "zod";
 //
 // TYPE POSTURE: the host's webhook context/outcome types are mirrored LOCALLY
 // (structurally assignable) so the connector takes no hard `@cinatra-ai/webhooks`
-// dependency — the same posture `widget-chat-tool.ts` uses for the LLM tool
-// contract. The host builds the handler from the named factory below; the
+// dependency. The host builds the handler from the named factory below; the
 // monorepo's structural types are assignable to these.
 
 /** A successfully VERIFIED inbound webhook, host-derived (mirrors the host's `VerifiedWebhook`). */

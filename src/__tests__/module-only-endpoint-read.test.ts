@@ -38,7 +38,6 @@ const authority = vi.fn(async () => {});
 // Only the deps the read and draft primitives reach; the list helpers are unused.
 function deps() {
   registerDrupalConnector({
-    dispatchContentEditor: async () => "{}",
     buildNangoBearerHeader: async () => ({ Authorization: "Bearer unit" }), listMcpInstances: () => [instance],
     probeMcp: async () => "registered", resolveMcpServerUrl: (s: string) => s, isPrivateUrl: () => false,
     isNangoConfigured: () => true, getApiStatus: async () => ({ instanceCount: 1, instances: [] }),
