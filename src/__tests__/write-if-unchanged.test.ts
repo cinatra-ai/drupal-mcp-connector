@@ -306,7 +306,9 @@ describe("drupal_node_publish with the binding of a published page", () => {
   const change = { instanceId: "site", nodeId: "7", fields: { body: "New body" }, expectedBinding: publishedBinding };
 
   it("changes the public page through cinatra_write_published with exactly the binding's values, and sends no publish member", async () => {
-    route({ read: publishedRead });
+    // Every value of this fresh reading differs from the reviewed one. The
+    // write must carry the reviewed values, so that the module refuses it.
+    route({ read: { ...publishedRead, default_revision_id: 12, latest_revision_id: 13, changed: 1700000500, workflow_fingerprint: "b".repeat(64), preimage_fingerprint: "d".repeat(64) } });
     const result = await call("drupal_node_publish", change);
     expect(authority).toHaveBeenCalledWith({ instanceId: "site", primitiveName: "drupal_node_publish" });
     expect(toolsCalled()).toEqual([READER, WRITE_PUBLISHED]);
@@ -336,10 +338,12 @@ describe("drupal_node_publish with the binding of a published page", () => {
     ["The page values changed; read them again before editing.", "node_changed"],
     ["A newer revision than the current one exists; review it first.", "node_changed"],
     ["The page workflow does not allow this change.", "refused"],
+    ["A requested field has one value for all languages of this published page; it cannot be changed here.", "refused"],
+    ["The page does not hold the values that were checked; the write was rolled back.", "refused"],
   ])("maps %j to %s and tries nothing else", async (text, code) => {
     route({ read: publishedRead, writeFailure: text });
     expect((await failure(call("drupal_node_publish", change))).startsWith(`${code}: `)).toBe(true);
-    expect(writes()).toHaveLength(1);
+    expect(toolsCalled()).toEqual([READER, WRITE_PUBLISHED]);
   });
 
   it("reports a stored page that is not public as unverified", async () => {

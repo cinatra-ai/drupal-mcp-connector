@@ -194,7 +194,7 @@ describe("an endpoint that serves only the Cinatra module tools", () => {
     expect(Object.fromEntries(Object.entries(node as object).filter(([key]) => key === "body" || key === "summary"))).toStrictEqual(answer);
   });
 
-  it("skips the language-bound read when title is the only editable field", async () => {
+  it("asks only for a body field when title is the only editable field", async () => {
     readerResult((result) => ({ ...result, available_fields: ["title"] }));
     const node = await createDrupalPrimitiveHandlers().drupal_node_get({ input: { instanceId: "site", nodeId: "7" } } as never) as Record<string, unknown>;
     expect(node).toMatchObject({ id: "7", nid: 7, uuid: "uuid-7", langcode: "de", status: true, title: "Live title" });
