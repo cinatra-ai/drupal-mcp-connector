@@ -152,6 +152,19 @@ const NO_OUTWARD_TOOL_NAMES = new Set([
 ]);
 const NO_OUTWARD = { outward: "none" as const };
 
+const READ_HINTS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+const READ_MARKS: Record<string, { annotations: typeof READ_HINTS & { title: string } }> = {
+  drupal_node_get: { annotations: { title: "Read a Drupal node", ...READ_HINTS } },
+  drupal_node_list: { annotations: { title: "List Drupal nodes", ...READ_HINTS } },
+  drupal_node_read_for_edit: { annotations: { title: "Read a Drupal node for editing", ...READ_HINTS } },
+};
+
 // cinatra#3745 (owner decision 1234 A): a flow step reads the page and writes
 // the reviewed change without a model. The host serves a connector tool to such
 // a step only when its registration declares `passthroughStep`:
@@ -224,6 +237,7 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
         ...(OUTWARD_TOOL_NAMES.has(name) ? OUTWARD : {}),
         ...(NO_OUTWARD_TOOL_NAMES.has(name) ? NO_OUTWARD : {}),
         ...(PASSTHROUGH_STEPS[name] ?? {}),
+        ...(READ_MARKS[name] ?? {}),
       },
       async (input): Promise<ExtensionMcpToolResult> => {
         const result = await handler({
