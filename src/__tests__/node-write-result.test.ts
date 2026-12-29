@@ -52,7 +52,6 @@ function registerDeps(hostDouble: ReturnType<typeof makeHostDouble>) {
       total,
       nextCursor: offset + limit < total ? String(offset + limit) : undefined,
     }),
-    dispatchContentEditor: vi.fn(async () => ""),
     buildNangoBearerHeader: vi.fn(async () => ({ Authorization: "Bearer t" })),
     listMcpInstances: () => [INSTANCE],
     probeMcp: async () => "registered" as const,

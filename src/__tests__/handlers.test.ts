@@ -9,6 +9,12 @@ vi.mock("../lib/drupal-mcp-client", () => ({
 
 import { callDrupalMcp } from "../lib/drupal-mcp-client";
 import { createDrupalPrimitiveHandlers } from "@cinatra-ai/drupal-mcp-connector/mcp-handlers";
+import {
+  type DrupalMcpInstance,
+  getDrupalDeps,
+  registerDrupalConnector,
+  _resetDrupalDepsForTests,
+} from "../deps";
 
 // Deps-slot member mocks for the host-bound instance-admin surface.
 const listMcpInstancesMock = vi.fn((): any[] => []);
@@ -27,7 +33,6 @@ function registerHandlersDepsStub() {
       total,
       nextCursor: offset + limit < total ? String(offset + limit) : undefined,
     }),
-    dispatchContentEditor: vi.fn(async () => ""),
     buildNangoBearerHeader: vi.fn(async () => ({ Authorization: "Bearer test" })),
     listMcpInstances: listMcpInstancesMock,
     listAuthorizedMcpInstances: listAuthorized,
@@ -585,10 +590,9 @@ describe("createDrupalPrimitiveHandlers", () => {
     ).rejects.toThrow();
   });
 
-  it("registers exactly 9 primitives (status, instances_list, node_get, node_read_for_edit, node_update, node_create_draft_revision, node_list, node_publish, content_editor_run)", () => {
+  it("registers exactly 8 primitives (status, instances_list, node_get, node_read_for_edit, node_update, node_create_draft_revision, node_list, node_publish)", () => {
     const keys = Object.keys(handlers as any).sort();
     expect(keys).toEqual([
-      "drupal_content_editor_run",
       "drupal_instances_list",
       "drupal_node_create_draft_revision",
       "drupal_node_get",
@@ -598,222 +602,5 @@ describe("createDrupalPrimitiveHandlers", () => {
       "drupal_node_update",
       "drupal_status",
     ]);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// drupal_content_editor_run A2A dispatch
-//
-// The A2A transport (bearer mint + client + sendTask + task.history walk) now
-// lives HOST-side behind `deps.dispatchContentEditor`, which resolves with the
-// agent's reply TEXT. These tests register a deps stub and assert the
-// connector's stripCodeFences + JSON.parse of that text, plus that dispatch is
-// invoked with the resolved agentUrl + 300s budget + the validated input object.
-// ---------------------------------------------------------------------------
-
-import {
-  type DrupalMcpInstance,
-  getDrupalDeps,
-  registerDrupalConnector,
-  _resetDrupalDepsForTests,
-} from "../deps";
-
-const dispatchMock = vi.fn(
-  async (_input: {
-    agentUrl: string;
-    payload: unknown;
-    timeoutMs: number;
-    packageName: string;
-  }) => "",
-);
-
-function registerContentEditorDepsStub() {
-  registerDrupalConnector({
-    decodeCursor: (cursor?: string) => (cursor ? Number(cursor) : 0),
-    buildListPage: (items, total, offset, limit) => ({
-      items,
-      total,
-      nextCursor: offset + limit < total ? String(offset + limit) : undefined,
-    }),
-    dispatchContentEditor: dispatchMock,
-    buildNangoBearerHeader: vi.fn(async () => ({ Authorization: "Bearer test" })),
-    // External-MCP toolbox surfaces (unused by this suite's code paths).
-    listMcpInstances: () => [],
-    probeMcp: async () => "registered" as const,
-    resolveMcpServerUrl: (siteUrl: string) => siteUrl.replace(/\/+$/, "") + "/_mcp_tools",
-    isPrivateUrl: () => false,
-    isNangoConfigured: () => true,
-    // Instance-admin surfaces (cinatra#172 Stage H2; unused by this suite).
-    getApiStatus: vi.fn(async () => ({ instanceCount: 0, instances: [] })),
-    saveInstance: vi.fn(),
-    deleteInstance: vi.fn(),
-    listInstanceStatuses: vi.fn(async () => []),
-    // cinatra#409 — the content-editor RELAY is a dispatch primitive (it does
-    // not call callDrupalMcp directly); the write authz runs in the leaf
-    // agent's own MCP write tools. Stubbed allow here for contract completeness.
-    requireInstanceWriteAuthority: vi.fn(async () => {}),
-  });
-}
-
-describe("drupal_content_editor_run", () => {
-  let handlers: ReturnType<typeof createDrupalPrimitiveHandlers>;
-  beforeEach(() => {
-    handlers = createDrupalPrimitiveHandlers();
-    dispatchMock.mockReset();
-    registerContentEditorDepsStub();
-    delete process.env.DRUPAL_CONTENT_EDITOR_A2A_URL;
-  });
-
-  afterEach(() => {
-    _resetDrupalDepsForTests();
-  });
-
-  it("dispatches with the default :3010 agent route when the env var is unset", async () => {
-    // beforeEach already deletes the env var, but assert it explicitly so this test
-    // documents the contract for future readers.
-    delete process.env.DRUPAL_CONTENT_EDITOR_A2A_URL;
-    expect(process.env.DRUPAL_CONTENT_EDITOR_A2A_URL).toBeUndefined();
-
-    dispatchMock.mockResolvedValue("{}");
-
-    await (handlers as any).drupal_content_editor_run({
-      primitiveName: "drupal_content_editor_run",
-      input: { instanceId: "site-1", nodeId: "5", instructions: "noop" },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-
-    expect(dispatchMock).toHaveBeenCalledWith(
-      expect.objectContaining({ agentUrl: "http://localhost:3010/agents/cinatra-ai/drupal-agent" }),
-    );
-  });
-
-  it("is registered as a handler key on createDrupalPrimitiveHandlers()", () => {
-    expect(typeof (handlers as any).drupal_content_editor_run).toBe("function");
-  });
-
-  it("rejects empty instanceId via zod schema", async () => {
-    await expect(
-      (handlers as any).drupal_content_editor_run({
-        primitiveName: "drupal_content_editor_run",
-        input: { instanceId: "", nodeId: "5", instructions: "Update title" },
-        actor: { actorType: "model", source: "agent" },
-        mode: "agentic",
-      }),
-    ).rejects.toThrow();
-  });
-
-  it("calls dispatchContentEditor with default :3010 agent route and timeout 300_000", async () => {
-    dispatchMock.mockResolvedValue('{"nodeId":"5","changes":[]}');
-    await (handlers as any).drupal_content_editor_run({
-      primitiveName: "drupal_content_editor_run",
-      input: {
-        instanceId: "site-1",
-        nodeId: "5",
-        nodeBundle: "article",
-        nodeStatus: "draft",
-        instructions: "Update title to Hello",
-      },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    expect(dispatchMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        agentUrl: "http://localhost:3010/agents/cinatra-ai/drupal-agent",
-        timeoutMs: 300_000,
-        // cinatra#246: agent package name drives host-side OBO run creation.
-        packageName: "@cinatra-ai/drupal-agent",
-      }),
-    );
-  });
-
-  it("respects DRUPAL_CONTENT_EDITOR_A2A_URL when set", async () => {
-    process.env.DRUPAL_CONTENT_EDITOR_A2A_URL = "http://wayflow-drupal-content-editor:3020";
-    dispatchMock.mockResolvedValue("{}");
-    await (handlers as any).drupal_content_editor_run({
-      primitiveName: "drupal_content_editor_run",
-      input: { instanceId: "site-1", nodeId: "5", instructions: "x" },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    expect(dispatchMock).toHaveBeenCalledWith(
-      expect.objectContaining({ agentUrl: "http://wayflow-drupal-content-editor:3020" }),
-    );
-  });
-
-  it("parses JSON from the dispatched reply text and returns it", async () => {
-    dispatchMock.mockResolvedValue(
-      '{"nodeId":"5","changes":[{"field":"title","before":"a","after":"b"}]}',
-    );
-    const result = await (handlers as any).drupal_content_editor_run({
-      primitiveName: "drupal_content_editor_run",
-      input: { instanceId: "site-1", nodeId: "5", instructions: "x" },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    expect(result).toEqual({
-      nodeId: "5",
-      changes: [{ field: "title", before: "a", after: "b" }],
-    });
-  });
-
-  it("forwards the validated input object as the dispatch payload", async () => {
-    dispatchMock.mockResolvedValue('{"nodeId":"5","changes":[]}');
-    await (handlers as any).drupal_content_editor_run({
-      primitiveName: "drupal_content_editor_run",
-      input: {
-        instanceId: "site-1",
-        nodeId: "5",
-        nodeBundle: "article",
-        instructions: "Update title to Hello",
-      },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    const arg = dispatchMock.mock.calls[0][0] as {
-      payload: {
-        instanceId: string;
-        nodeId: string;
-        nodeBundle: string;
-        instructions: string;
-      };
-    };
-    expect(arg.payload.instanceId).toBe("site-1");
-    expect(arg.payload.nodeId).toBe("5");
-    expect(arg.payload.nodeBundle).toBe("article");
-    expect(arg.payload.instructions).toBe("Update title to Hello");
-  });
-
-  it("strips Markdown code fences before JSON.parse", async () => {
-    dispatchMock.mockResolvedValue('```json\n{"nodeId":"5","changes":[]}\n```');
-    const result = await (handlers as any).drupal_content_editor_run({
-      primitiveName: "drupal_content_editor_run",
-      input: { instanceId: "site-1", nodeId: "5", instructions: "x" },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    expect(result).toEqual({ nodeId: "5", changes: [] });
-  });
-
-  it("falls back to { result: text } when the reply text is not JSON", async () => {
-    dispatchMock.mockResolvedValue("plain text");
-    const result = await (handlers as any).drupal_content_editor_run({
-      primitiveName: "drupal_content_editor_run",
-      input: { instanceId: "site-1", nodeId: "5", instructions: "x" },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    expect(result).toEqual({ result: "plain text" });
-  });
-
-  it("returns { result: '' } when the dispatch resolves empty text", async () => {
-    dispatchMock.mockResolvedValue("");
-    const result = await (handlers as any).drupal_content_editor_run({
-      primitiveName: "drupal_content_editor_run",
-      input: { instanceId: "site-1", nodeId: "5", instructions: "x" },
-      actor: { actorType: "model", source: "agent" },
-      mode: "agentic",
-    });
-    expect(result).toEqual({ result: "" });
   });
 });

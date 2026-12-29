@@ -16,7 +16,7 @@ import {
 import {
   MODULE_WRITE_UNPUBLISHED, MODULE_PUBLISH_UNPUBLISHED, MODULE_WRITE_PUBLISHED, REFUSAL,
   DrupalEditRefusal, checkEditBinding, mapModuleWriteFailure, moduleBindingArgs,
-  verifyUnpublishedWrite, boundDraftReadRefusal, editArgumentsOf, isBoundCall, runBoundResult,
+  verifyUnpublishedWrite, boundDraftReadRefusal, editArgumentsOf, isBoundCall, refusalAsResult, runBoundResult,
   bindingTarget, checkBindingTarget,
   type BoundStage, type EditBinding,
 } from "../integration/edit-binding";
@@ -28,8 +28,6 @@ import { getDrupalDeps, listMcpInstancesSorted, sortMcpInstances } from "../deps
 import type {
   DrupalMcpInstance,
   DrupalMcpPublicInstance,
-  WidgetActorContext,
-  WidgetActorOverride,
 } from "../deps";
 
 // READ-BOUNDARY redaction. A read/list primitive must NEVER emit the Nango
@@ -49,14 +47,6 @@ function toPublicInstance(i: DrupalMcpInstance): DrupalMcpPublicInstance {
     createdAt: i.createdAt,
     updatedAt: i.updatedAt,
   };
-}
-
-// Strip Markdown code fences from LLM-emitted JSON before parse. The
-// wayflow-drupal-content-editor agent's LLM occasionally wraps its JSON output
-// in ```json ... ``` fences; the regex only matches at string boundaries so
-// internal triplets survive.
-function stripCodeFences(text: string): string {
-  return text.replace(/^```(?:json)?\n?|\n?```$/g, "").trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -155,14 +145,6 @@ export const nodeListSchema = z.object({
   contentType: z.string().optional(),
 });
 
-// A2A blocking dispatch to wayflow-drupal-content-editor.
-export const drupalContentEditorRunSchema = z.object({
-  instanceId:   z.string().min(1).describe("Drupal instance ID from connector administration"),
-  nodeId:       z.string().min(1).describe("Drupal node ID to edit"),
-  nodeBundle:   z.string().optional().default("").describe("Node bundle / content type"),
-  nodeStatus:   z.string().optional().default("").describe("Current publish status: published or draft"),
-  instructions: z.string().min(1).describe("Natural language editing instructions"),
-});
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -194,44 +176,6 @@ async function requireSiteAuthority(instanceId: string, primitiveName: string, o
   // Throws on deny (non-member / member-without-right / null actor / cross-org
   // instance / platform-admin on the widget path). Resolving == authorized.
   await gate({ instanceId, primitiveName });
-}
-
-// S5 delegated-widget OBO reconstruction (cinatra S5-W1 §5 G3/G4). Build the
-// carrier-run actor override from the TRUSTED widget actor context the host
-// derives from the MCP request frame — NEVER from tool input. Fail-closed:
-//   • a `public_site_widget` delegation MISSING pinned fields (blank runBy /
-//     orgId / instanceId) is a malformed delegation → THROW (never fall through
-//     to the normal identity path — the "missing override on a widget call"
-//     negative case);
-//   • G3 INSTANCE PIN — the model-supplied tool-arg `toolInstanceId` MUST equal
-//     the actor's SERVER-PINNED `instanceId`, else `instance_pin_mismatch` (a
-//     prompt-injected / confused-model attempt to target a different
-//     origin-matched instance in the same org is refused, no write).
-// The returned override drives `dispatchContentEditor`'s `actorOverride`, so the
-// carrier run authorizes AS THE END USER against the pinned instance with the
-// platform-admin-suppressing `sourceType`.
-function buildWidgetActorOverride(
-  actor: WidgetActorContext,
-  toolInstanceId: string,
-  primitiveName: string,
-): WidgetActorOverride {
-  if (!actor.runBy || !actor.orgId || !actor.instanceId) {
-    throw new Error(
-      `${primitiveName} denied: public_site_widget delegation is missing the pinned actor fields (runBy/orgId/instanceId).`,
-    );
-  }
-  if (toolInstanceId !== actor.instanceId) {
-    throw new Error(
-      `instance_pin_mismatch: ${primitiveName} tool-arg instanceId "${toolInstanceId}" ` +
-        "does not match the widget actor's server-pinned instance.",
-    );
-  }
-  return {
-    runBy: actor.runBy,
-    orgId: actor.orgId,
-    instanceId: actor.instanceId,
-    sourceType: "public_site_widget",
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -572,15 +516,15 @@ async function boundInstanceAndAuthority(binding: EditBinding | undefined, insta
 
 /** Refuse before any write unless the site lists every named module tool. An
  * older module is refused; no other tool takes its place. */
-async function requireModuleTools(instance: DrupalMcpInstance, tools: readonly string[], stage: BoundStage | undefined): Promise<void> {
+async function requireModuleTools(instance: DrupalMcpInstance, tools: readonly string[], stage: BoundStage | undefined, read: boolean): Promise<void> {
   if (stage) stage.called = true;
   let names: string[];
   try {
     names = await listDrupalMcpToolNames(instance);
   } catch {
-    throw REFUSAL.capabilityUnconfirmed();
+    throw read ? REFUSAL.readUnconfirmed() : REFUSAL.capabilityUnconfirmed();
   }
-  for (const tool of tools) if (!names.includes(tool)) throw REFUSAL.capabilityMissing(tool);
+  for (const tool of tools) if (!names.includes(tool)) throw read ? REFUSAL.readCapabilityMissing() : REFUSAL.capabilityMissing(tool);
 }
 
 /** Every Cinatra module tool each bound tool path calls (a draft also needs
@@ -600,7 +544,7 @@ type ModuleCall = (tool: string, args: Record<string, unknown>) => Promise<unkno
 
 async function moduleTools(instance: DrupalMcpInstance, path: keyof typeof MODULE_TOOLS, stage: BoundStage | undefined): Promise<ModuleCall> {
   const tools: readonly string[] = MODULE_TOOLS[path];
-  await requireModuleTools(instance, tools, stage);
+  await requireModuleTools(instance, tools, stage, path === "read");
   return (tool, args) => {
     if (!tools.includes(tool)) throw new Error("A module call outside its path's gated tools.");
     return callDrupalMcp(instance, tool, args);
@@ -742,8 +686,9 @@ export function createDrupalPrimitiveHandlers() {
     // Cinatra module reader without a revision (never a write tool): first for
     // the node's editable field names, then for every one of them in the bound
     // translation. It returns the field values and the module's binding of
-    // that read, which a write tool takes as `expectedBinding`.
-    drupal_node_read_for_edit: async (request: ExtensionPrimitiveRequest<unknown>) => {
+    // that read, which a write tool takes as `expectedBinding`. Its own coded
+    // refusals are its answer (cinatra#5146); every other error is thrown.
+    drupal_node_read_for_edit: (request: ExtensionPrimitiveRequest<unknown>) => refusalAsResult(async () => {
       const input = nodeReadForEditSchema.parse(request.input);
       const nid = Number(input.nid);
       if (!Number.isSafeInteger(nid) || nid <= 0) throw new Error("Invalid nid: not a positive integer");
@@ -785,7 +730,7 @@ export function createDrupalPrimitiveHandlers() {
         available_fields: [...full.available_fields],
         binding,
       };
-    },
+    }),
 
     drupal_node_update: boundAware(async (request, stage) => {
       const parsed = nodeUpdateSchema.parse(request.input);
@@ -1064,60 +1009,5 @@ export function createDrupalPrimitiveHandlers() {
 
       return callDrupalMcp(instance, TOOL.PUBLISH, { nid: String(nid), publish: true });
     }),
-
-    // A2A blocking dispatch to wayflow-drupal-content-editor.
-    //
-    // The transport-level concerns — minting the A2A bearer
-    // (buildA2aBearerToken("openai")), opening the external A2A client, sending
-    // the task, and walking task.history (NOT task.artifacts — WayFlow
-    // A2AAgentWorker does not implement artifact reads) — live HOST-side behind
-    // `deps.dispatchContentEditor`, which resolves with the agent's reply TEXT.
-    // The connector keeps only the stripCodeFences + JSON.parse of that text, so
-    // the @cinatra-ai/a2a + @cinatra-ai/llm runtime edges stay out of this
-    // package. timeoutMs: 300_000 aligns with the Cinatra /chat blocking budget.
-    drupal_content_editor_run: async (request: ExtensionPrimitiveRequest<unknown>) => {
-      const input = drupalContentEditorRunSchema.parse(request.input);
-      const deps = getDrupalDeps();
-
-      // S5 delegated-widget OBO reconstruction (cinatra S5-W1). When the turn is
-      // driven by a trusted `public_site_widget` delegated actor, the downstream
-      // CMS write must authorize AS THE END USER against the SERVER-PINNED
-      // instance. Read the actor context the host derives from the MCP request
-      // frame (NEVER from tool input); `null` on the normal (non-widget) agent
-      // path, where the dispatch stays byte-identical to today. On the widget
-      // path `buildWidgetActorOverride` fail-closes on a missing pin field and
-      // asserts the tool-arg instance pin (G3) before the override is built.
-      const widgetActor = deps.resolveWidgetActor?.() ?? null;
-      const actorOverride: WidgetActorOverride | undefined = widgetActor
-        ? buildWidgetActorOverride(widgetActor, input.instanceId, "drupal_content_editor_run")
-        : undefined;
-
-      const a2aUrl =
-        process.env.DRUPAL_CONTENT_EDITOR_A2A_URL ??
-        "http://localhost:3010/agents/cinatra-ai/drupal-agent";
-
-      const text = await deps.dispatchContentEditor({
-        agentUrl: a2aUrl,
-        // #72 payload-contract parity: pass the validated `input` OBJECT (the
-        // host serializes it as the A2A message text), matching the WordPress
-        // connector's shape so ONE shared host helper serves both.
-        payload: input,
-        timeoutMs: 300_000, // aligned with /chat blocking budget
-        // cinatra#246: lets the host resolve the agent template + pre-create the
-        // OBO agent_run so the CMS write authorizes via the production agent-run
-        // OBO path (not the dev-admin bypass).
-        packageName: "@cinatra-ai/drupal-agent",
-        // S5: present ONLY on the public_site_widget path (undefined omits the
-        // key entirely, so the non-widget dispatch is byte-identical to today).
-        ...(actorOverride ? { actorOverride } : {}),
-      });
-
-      // Strip code fences before JSON.parse.
-      try {
-        return JSON.parse(stripCodeFences(text));
-      } catch {
-        return { result: text };
-      }
-    },
   } as const;
 }

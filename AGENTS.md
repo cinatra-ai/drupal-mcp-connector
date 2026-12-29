@@ -4,7 +4,7 @@ Package-specific guidance for `@cinatra-ai/drupal-connector`. Read alongside the
 
 ## Package role
 
-Exposes 9 MCP primitives that proxy to the `drupal/mcp_tools` Streamable HTTP endpoint (`/_mcp_tools`) on each configured Drupal site (plus an A2A blocking dispatch primitive `drupal_content_editor_run`). Also provides the `DrupalSettingsPage` RSC for `/configuration/llm/drupal` and wires into `src/lib/mcp-server.ts` via `createDrupalModule()`.
+Exposes 8 MCP primitives that proxy to the `drupal/mcp_tools` Streamable HTTP endpoint (`/_mcp_tools`) on each configured Drupal site. Also provides the `DrupalSettingsPage` RSC for `/configuration/llm/drupal` and wires into `src/lib/mcp-server.ts` via `createDrupalModule()`.
 
 ## Primitive names and tool name mapping
 
@@ -20,7 +20,6 @@ The Cinatra primitive names (what the LLM calls) map to `drupal/mcp_tools` tool 
 | `drupal_node_create_draft_revision` | `cinatra_read_protected_revision` + `cinatra_write_protected_draft` in the existing Cinatra module | SAME nodeId + fields + optional exact language; atomic draft and independent exact-revision readback. With `expectedBinding` the writer gets the binding's values |
 | `drupal_node_list` | `mcp_tools_get_recent_content` | Returns `{ total, sorted_by, content: [...] }`; the handler unwraps the `content` array. Declares `outward: "none"`: it only reads. Asks the host first whether the person may use the site. |
 | `drupal_node_publish` | `mcp_publish_content`; with `expectedBinding`: `cinatra_publish_unpublished`, or with `fields` as well `cinatra_read_protected_revision` + `cinatra_write_unpublished` with `publish: true`, for a published page `cinatra_write_published` | `nid` sent as a string + `publish: true` |
-| `drupal_content_editor_run` | — | A2A blocking dispatch to `wayflow-drupal-content-editor` (port 3020). Not an `mcp_tools` call |
 
 Tool names were discovered by inspecting a live Drupal 11 + `drupal/mcp_tools ^1.0@beta` instance in 2026-04. The live instance exposed 29 tools.
 
@@ -31,9 +30,9 @@ A flow edits a page without a model: `drupal_node_read_for_edit` reads it, a per
 - `binding` (`src/integration/edit-binding.ts`, `EditBinding`) holds the module members `nid`, `language`, `expected_default_revision_id`, `expected_latest_revision_id`, `expected_changed`, `workflow_fingerprint`, `preimage_fingerprint`, named exactly as the module's inputs, plus the connector's own `instanceId` (the connector instance the page was read from), `target` and `published`. `target` is `siteTarget` of the instance's site URL at the read: `<scheme>://<host>[:<port>]<base path>`, scheme and host lower-cased, default port dropped, no user name or password, no query or fragment, no trailing slash; never a credential. The read tool and the write check both use `bindingTarget`. The instance row's `updatedAt` is not part of the binding: the host's instance reader fills a missing one with the current time, and a re-save that keeps the site URL is no reason to refuse a reviewed write. A binding that carries any other member (a `targetUpdatedAt` included) is refused as `invalid_binding`. Drupal's site UUID is not used: a clone copies it. A flow passes the object on unchanged; `moduleBindingArgs` strips the three connector members before a module call. `preimage_fingerprint` covers every translation's stored values and names the bound translation. The read also returns `instanceId` at the top level for the flow's later steps.
 - The write tools take it as `expectedBinding` (or `expectedBindingJson`). The connector checks only its shape (every member, its type, a non-empty `instanceId`, no other member) and that its instance, node and language are the call's, and refuses otherwise with `invalid_binding` before any call. A bound write resolves the instance row once (`boundInstanceAndAuthority`) and refuses with `invalid_binding`, before any site call, unless that row's target equals the binding's; the same row object then serves every call (`callDrupalMcp` and `listDrupalMcpToolNames` take the URL from `instance.siteUrl`). These are consistency checks against accidents (a binding used with another instance, an instance id re-pointed to another site since the read), not authentication: the binding is data the caller hands back, and a caller who rewrites `instanceId` and `target` consistently (`drupal_instances_list` shows them) passes them. The host gives a connector no per-install sealing service, so the connector cannot seal the binding; never put a key in code or in a connector-config row instead (that store is keyed globally, readable by every extension and not encrypted unless the host lists the field). Trust boundary: the caller's write authority on the instance named in the call authorises the write (the unbound forms of the same tools need no more); the host's publish decision for the call binds the reviewed state; the Cinatra module compares the page values under the node lock.
 - Unpublished page: `drupal_node_update` writes through `cinatra_write_unpublished`; `drupal_node_publish` publishes through `cinatra_publish_unpublished`, and with `fields` it writes and publishes in one save (`cinatra_write_unpublished` with `publish: true`). Publishing stays on `drupal_node_publish`, the tool declared `outward`; `drupal_node_update` refuses `publish: true`. Published page: `drupal_node_publish` with `fields` changes the public page itself through `cinatra_write_published` (without `fields`, and on `drupal_node_update`, its binding is refused with `wrong_page_state`); `drupal_node_create_draft_revision` passes the binding's revision ids and fingerprints to `cinatra_write_protected_draft` in place of its own fresh read, which then only supplies the draft state and the stored item structure.
-- A bound write never falls back to `mcp_update_content` / `mcp_publish_content`. Before any module call it reads the site's tool list (`listDrupalMcpToolNames`) and requires every module tool of its path (`MODULE_TOOLS` in `src/mcp/handlers.ts`: the read, write, publish, live and draft paths); a missing one refuses with `module_capability_missing` naming it. A path makes its module calls only through the caller `moduleTools` returns, which refuses a tool outside that list, so a call and its gate cannot drift. A bound draft also needs `cinatra_write_unpublished`, the marker of the module version that binds the translation.
+- A bound write never falls back to `mcp_update_content` / `mcp_publish_content`. Before any module call it reads the site's tool list (`listDrupalMcpToolNames`) and requires every module tool of its path (`MODULE_TOOLS` in `src/mcp/handlers.ts`: the read, write, publish, live and draft paths); a missing one refuses with `module_capability_missing` naming it (on the read path the text says what to do and names no tool). A path makes its module calls only through the caller `moduleTools` returns, which refuses a tool outside that list, so a call and its gate cannot drift. A bound draft also needs `cinatra_write_unpublished`, the marker of the module version that binds the translation.
 - Without `expectedBinding` every tool behaves as before. `fields` / `fieldsJson` and `expectedBinding` / `expectedBindingJson` are exclusive pairs; the JSON text is bounded at `JSON_ARGUMENT_MAX_BYTES` (256 KiB, UTF-8 bytes), must be a plain object, and is refused with fixed messages that never repeat the text.
-- A bound write RETURNS every refusal as its result `{ ok: false, code, message }` (`runBoundResult`): `message` is the fixed text of the code and never repeats page content or the site's text (`mapModuleWriteFailure`). A successful bound write returns its result with `ok: true` (`nodeId`, `revision_id`, `fields`, `applied: true`, ...). A flow step branches on the result: on the host's passthrough road the handler's return value is the step's data, while a thrown error becomes a fixed HTTP 500 the step cannot branch on, and a publishing step cannot retry because its decision is single-use. Over MCP (`registerDrupalPrimitives`) a returned refusal of a bound call also sets `isError: true`, so a model reads it as a failure; the structured result is the same. An unbound call and `drupal_node_read_for_edit` keep throwing (`<code>: <fixed text>` for a coded refusal); a failed read fails the run. The codes:
+- A bound write RETURNS every refusal as its result `{ ok: false, code, message }` (`runBoundResult`): `message` is the fixed text of the code and never repeats page content or the site's text (`mapModuleWriteFailure`). A successful bound write returns its result with `ok: true` (`nodeId`, `revision_id`, `fields`, `applied: true`, ...). A flow step branches on the result: on the host's passthrough road the handler's return value is the step's data, while a thrown error becomes a fixed HTTP 500 the step cannot branch on, and a publishing step cannot retry because its decision is single-use. Over MCP (`registerDrupalPrimitives`) a returned refusal of a bound call also sets `isError: true`, so a model reads it as a failure; the structured result is the same. `drupal_node_read_for_edit` returns its own coded refusals in the same form (`refusalAsResult`, also `isError: true` over MCP), so a flow can end with the reason; its successful answer has no `ok`, and every other error is thrown. An unbound call keeps throwing (`<code>: <fixed text>` for a coded refusal). The codes:
 
   | Code | Cause |
   |---|---|
@@ -136,7 +135,6 @@ Aliases:
 - `server-only` → monorepo `tests/__stubs__/server-only.ts`
 - `@cinatra-ai/a2a` → monorepo `tests/__stubs__/cinatra-a2a.ts` (avoids Drizzle/DB deps)
 - `@cinatra-ai/drupal-mcp-connector/mcp-handlers` → `src/mcp/handlers.ts`
-- `@cinatra-ai/drupal-mcp-connector/widget-chat-tool` → `src/widget-chat-tool.ts`
 - `@/` → monorepo `src/`
 
 Run from this package's directory inside the monorepo:
@@ -145,7 +143,7 @@ Run from this package's directory inside the monorepo:
 cd extensions/cinatra-ai/drupal-mcp-connector && pnpm vitest run --no-coverage
 ```
 
-Avoid hard-coding a per-file or total test count here because it drifts as tests change. The E2E-05 named contract test in `handlers.test.ts` locks the `drupalUrl` fallback (`DRUPAL_CONTENT_EDITOR_A2A_URL` unset → `http://localhost:3020`).
+Avoid hard-coding a per-file or total test count here because it drifts as tests change.
 
 ## Adding new primitives
 
@@ -189,12 +187,6 @@ The same threat class on the WordPress side is closed by:
 - `wordpress_post_update`: typed schema with `content/excerpt: z.string().min(1).optional()` plus a `.refine` requiring at least one editable field, plus a runtime allowlist in `updateWordPressPost`.
 - `wordpress_post_update_meta`: a runtime strip filter plus the same all-empty throw guard mirroring the Drupal pattern.
 
-## Widget chat tool factory
-
-`src/widget-chat-tool.ts` exports `createDrupalWidgetChatTool({ context })`:
-
-- Wrapped as an `LlmFunctionTool` and passed to `stream` in `src/app/api/agents/[agentSlug]/stream/route.ts`.
-- Security: `instanceId` and `nodeId` are **forcibly overridden** from the server-trusted request context inside `execute()` — any LLM-supplied identity values are dropped. The tool schema only exposes `instructions`.
-- Calls `drupal_content_editor_run` in-process (not via MCP network round-trip).
+## Widget chat skill
 
 The widget-chat skill lives in the `@cinatra-ai/drupal-widget-chat-skill` extension at `extensions/cinatra-ai/drupal-widget-chat-skill/skills/drupal-widget-chat/SKILL.md` with catalog id `@cinatra-ai/drupal-widget-chat-skill:drupal-widget-chat`. This connector reaches it through the declared runtime dependency edge in `package.json`; it ships no bundle of its own, and `cinatra.widgetStream.skillCapability` names the `widget-chat.drupal-content-editor` capability that the skill package provides.

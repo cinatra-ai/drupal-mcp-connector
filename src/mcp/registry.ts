@@ -69,7 +69,6 @@ import {
   nodeCreateDraftSchema,
   nodePublishSchema,
   nodeReadForEditSchema,
-  drupalContentEditorRunSchema,
 } from "./handlers";
 
 // ---------------------------------------------------------------------------
@@ -117,11 +116,6 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
       "Publish a draft Drupal node. Converts nodeId string to integer nid and calls mcp_publish_content with publish:true. With expectedBinding from drupal_node_read_for_edit it publishes the unpublished page through the Cinatra module only if the page is unchanged since that read (a changed page is refused with node_changed); with fields as well it writes them and publishes in one save. With the binding of a published page it needs fields: it changes the public page, which stays published.",
     inputSchema: nodePublishSchema,
   },
-  drupal_content_editor_run: {
-    description:
-      "Edit a Drupal node using natural language instructions. Dispatches to the drupal-content-editor WayFlow agent which handles the draft-revision workflow automatically. Returns { nodeId, changes: [{ field, before, after }] } or { result: <text> } if the agent's reply isn't JSON. Requires the wayflow-drupal-content-editor container to be running (docker compose --profile drupal up).",
-    inputSchema: drupalContentEditorRunSchema,
-  },
 };
 
 // ---------------------------------------------------------------------------
@@ -157,6 +151,19 @@ const NO_OUTWARD_TOOL_NAMES = new Set([
   "drupal_node_list",
 ]);
 const NO_OUTWARD = { outward: "none" as const };
+
+const READ_HINTS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+const READ_MARKS: Record<string, { annotations: typeof READ_HINTS & { title: string } }> = {
+  drupal_node_get: { annotations: { title: "Read a Drupal node", ...READ_HINTS } },
+  drupal_node_list: { annotations: { title: "List Drupal nodes", ...READ_HINTS } },
+  drupal_node_read_for_edit: { annotations: { title: "Read a Drupal node for editing", ...READ_HINTS } },
+};
 
 // cinatra#3745 (owner decision 1234 A): a flow step reads the page and writes
 // the reviewed change without a model. The host serves a connector tool to such
@@ -216,14 +223,6 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
   const handlers = createDrupalPrimitiveHandlers();
 
   for (const [name, handler] of Object.entries(handlers)) {
-    // cinatra#246: NEVER expose the content-editor RELAY as an MCP tool. It is
-    // a dispatch primitive (it sends an A2A task to the drupal-content-editor
-    // agent), not a CMS read/write capability. When the leaf agent has the
-    // cinatra MCP server injected it would otherwise see `drupal_content_editor_run`
-    // in tools/list and call it — re-dispatching itself (observed: recursive
-    // mcp_call -> 504). The host relays to the agent directly via
-    // dispatchContentEditorViaA2A; this name must not be a model-visible tool.
-    if (name === "drupal_content_editor_run") continue;
     const meta =
       TOOL_META[name] ?? {
         description: name,
@@ -238,6 +237,7 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
         ...(OUTWARD_TOOL_NAMES.has(name) ? OUTWARD : {}),
         ...(NO_OUTWARD_TOOL_NAMES.has(name) ? NO_OUTWARD : {}),
         ...(PASSTHROUGH_STEPS[name] ?? {}),
+        ...(READ_MARKS[name] ?? {}),
       },
       async (input): Promise<ExtensionMcpToolResult> => {
         const result = await handler({
@@ -248,11 +248,12 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
           actor: { actorType: "model", source: "agent" },
           mode: "agentic",
         });
-        // cinatra#3745: a bound write returns its refusal as data. Over MCP it
-        // also reads as a failure (isError) for a model; the structured result
-        // stays the same. Keyed on the call being bound, so no unbound result
-        // ever changes.
-        const refused = HANDLER_VALIDATED_TOOL_NAMES.has(name) && isBoundCall(input) && isBoundRefusalResult(result);
+        // cinatra#3745, cinatra#5146: a bound write and the read for an edit
+        // return their refusal as data. Over MCP it also reads as a failure
+        // (isError) for a model; the structured result stays the same. An
+        // unbound write's result never changes.
+        const returnsRefusals = name === "drupal_node_read_for_edit" || (HANDLER_VALIDATED_TOOL_NAMES.has(name) && isBoundCall(input));
+        const refused = returnsRefusals && isBoundRefusalResult(result);
         return {
           ...(refused ? { isError: true } : {}),
           content: [{ type: "text", text: JSON.stringify(result) }],
