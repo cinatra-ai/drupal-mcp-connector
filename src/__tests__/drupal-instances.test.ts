@@ -27,8 +27,8 @@ let CONFIG_STORE: Record<string, unknown> = {};
 
 function makeHarness() {
   const read = vi.fn(<T,>(key: string, fallback: T): T => (CONFIG_STORE[key] as T) ?? fallback);
-  const write = vi.fn((key: string, value: unknown) => {
-    CONFIG_STORE[key] = value;
+  const update = vi.fn((key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+    CONFIG_STORE[key] = change({ ...(CONFIG_STORE[key] as Record<string, unknown> | undefined) });
   });
   const nango = {
     isNangoConfigured: vi.fn(() => true),
@@ -51,12 +51,12 @@ function makeHarness() {
   const warn = vi.fn();
   const client = buildDrupalInstanceClient({
     connectorConfig: () =>
-      ({ read, write }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
+      ({ read, update }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
     nango: () => nango as unknown as DrupalNangoSurfaceSlice,
     connectionGate: () => gate as unknown as DrupalConnectionGateSlice,
     warn,
   });
-  return { client, nango, gate, warn, read, write };
+  return { client, nango, gate, warn, read, update };
 }
 
 let h: ReturnType<typeof makeHarness>;
