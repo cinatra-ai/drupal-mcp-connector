@@ -552,6 +552,8 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       },
     });
 
+    if (trimmedKey && before && before.nangoConnectionId !== connectionId) touched.push(before);
+
     // Local Nango pointer write happens AFTER cinatra DB persist + readback —
     // this keeps the pointer-before-readback gap closed.
     if (trimmedKey) {
@@ -572,7 +574,6 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         },
         { multiple: true },
       );
-      if (before && before.nangoConnectionId !== connectionId) touched.push(before);
     }
 
     return next;

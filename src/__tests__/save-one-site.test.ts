@@ -208,6 +208,15 @@ describe("saving one Drupal site", () => {
     expect(deleteNangoConnection).not.toHaveBeenCalledWith("cinatra-drupal", "one");
   });
 
+  it("a new address removes the connection before it, also when the record of the new one cannot be saved", async () => {
+    saveNangoConnectionRecord.mockRejectedValueOnce(new Error("no record"));
+    await expect(client().saveDrupalInstance({ ...NEW_SITE, id: "one" })).rejects.toThrow("no record");
+    const { connectionId } = importNangoConnection.mock.calls[0]![0];
+    expect(sites()).toEqual([expect.objectContaining({ id: "one", siteUrl: NEW_SITE.siteUrl, nangoConnectionId: connectionId })]);
+    expect(removeNangoConnectionRecord.mock.calls).toEqual([["drupal", "one"]]);
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-drupal", "one"]]);
+  });
+
   it("a site that is removed at the end of its save leaves no connection", async () => {
     saveNangoConnectionRecord.mockImplementationOnce(async () => {
       stored = { instances: [site("one")] };
