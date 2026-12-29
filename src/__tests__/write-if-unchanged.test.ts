@@ -135,18 +135,39 @@ describe("drupal_node_read_for_edit", () => {
     expect(JSON.parse(JSON.stringify(result.binding))).toEqual(result.binding);
   });
 
-  it("refuses an older module whose read returns no changed time", async () => {
-    const { changed: _changed, ...old } = unpublishedRead;
-    route({ read: old });
-    expect(await failure(call("drupal_node_read_for_edit", { instanceId: "site", nid: "7" }))).toMatch(/^module_capability_missing: /);
+  // cinatra#5146: the host answers a thrown error with one fixed sentence, so a
+  // flow step reads the reason only when the refusal is the read's answer.
+  const update = { ok: false, code: "module_capability_missing", message: "This site does not offer this read. Update the Cinatra module on the site. If it is up to date, allow the read in the site's MCP settings and for the connected account. Then try again. Nothing was saved." };
+
+  it("answers what to do when the site does not offer the reader", async () => {
+    vi.mocked(listDrupalMcpToolNames).mockResolvedValue(ALL_TOOLS.filter((t) => t !== READER));
+    expect(await call("drupal_node_read_for_edit", { instanceId: "site", nid: "7" })).toEqual(update);
+    expect(callDrupalMcp).not.toHaveBeenCalled();
   });
 
-  it("refuses a read whose binding moved between the two module reads", async () => {
+  it.each([["changed time", { changed: undefined }], ["complete fingerprint", { workflow_fingerprint: "short" }]])("answers the same for an older module whose read returns no %s", async (_name, old) => {
+    route({ read: { ...unpublishedRead, ...old } });
+    expect(await call("drupal_node_read_for_edit", { instanceId: "site", nid: "7" })).toEqual(update);
+  });
+
+  it("answers its own reason when the site's tool list cannot be read", async () => {
+    vi.mocked(listDrupalMcpToolNames).mockRejectedValue(new Error("text of the failure"));
+    expect(await call("drupal_node_read_for_edit", { instanceId: "site", nid: "7" })).toEqual({ ok: false, code: "module_capability_missing", message: "The site's list of tools could not be read, so the page was not read. Check that the site can be reached and that its connection works, then try again. Nothing was saved." });
+  });
+
+  it("answers that the page changed when its binding moved between the two module reads", async () => {
     route({ secondRead: { default_revision_id: 12, latest_revision_id: 12 } });
-    expect(await failure(call("drupal_node_read_for_edit", { instanceId: "site", nid: "7" }))).toMatch(/^node_changed: /);
+    expect(await call("drupal_node_read_for_edit", { instanceId: "site", nid: "7" })).toEqual({ ok: false, code: "node_changed", message: "The page changed between the module reads; read it again." });
   });
 
-  it.each([["missing fingerprint", { workflow_fingerprint: "short" }], ["not the default revision", { is_default_revision: false }], ["other language", { language: "en" }]])("refuses a malformed module read (%s)", async (_name, read) => {
+  it("still throws an error that is no refusal of its own", async () => {
+    vi.mocked(callDrupalMcp).mockRejectedValue(new Error("the module call failed"));
+    await expect(call("drupal_node_read_for_edit", { instanceId: "site", nid: "7" })).rejects.toThrow("the module call failed");
+    authority.mockRejectedValue(new Error("no access"));
+    await expect(call("drupal_node_read_for_edit", { instanceId: "site", nid: "7" })).rejects.toThrow("no access");
+  });
+
+  it.each([["not the default revision", { is_default_revision: false }], ["other language", { language: "en" }]])("refuses a malformed module read (%s)", async (_name, read) => {
     route({ secondRead: read });
     await expect(call("drupal_node_read_for_edit", { instanceId: "site", nid: "7" })).rejects.toThrow();
   });
@@ -796,10 +817,11 @@ describe("through the registered MCP server", () => {
     expect(callDrupalMcp).not.toHaveBeenCalled();
   });
 
-  it("drupal_node_read_for_edit refuses a site without the module reader, naming it, before any call", async () => {
+  it("drupal_node_read_for_edit refuses a site without the module reader as a returned failure, before any call", async () => {
     vi.mocked(listDrupalMcpToolNames).mockResolvedValue(ALL_TOOLS.filter((t) => t !== READER));
     const result = await toolsCall("drupal_node_read_for_edit", { instanceId: "site", nid: "7" });
-    expect(result.text).toMatch(new RegExp(`^module_capability_missing: .*${READER}`));
+    expect(result).toMatchObject({ isError: true, returned: true });
+    expect(result.text).toMatch(/^module_capability_missing: This site does not offer this read\./);
     expect(callDrupalMcp).not.toHaveBeenCalled();
   });
 

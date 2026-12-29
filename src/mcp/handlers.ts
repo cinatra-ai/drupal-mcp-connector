@@ -16,7 +16,7 @@ import {
 import {
   MODULE_WRITE_UNPUBLISHED, MODULE_PUBLISH_UNPUBLISHED, REFUSAL,
   DrupalEditRefusal, checkEditBinding, mapModuleWriteFailure, moduleBindingArgs,
-  verifyUnpublishedWrite, boundDraftReadRefusal, editArgumentsOf, isBoundCall, runBoundResult,
+  verifyUnpublishedWrite, boundDraftReadRefusal, editArgumentsOf, isBoundCall, refusalAsResult, runBoundResult,
   bindingTarget, checkBindingTarget,
   type BoundStage, type EditBinding,
 } from "../integration/edit-binding";
@@ -501,15 +501,15 @@ async function boundInstanceAndAuthority(binding: EditBinding | undefined, insta
 
 /** Refuse before any write unless the site lists every named module tool. An
  * older module is refused; no other tool takes its place. */
-async function requireModuleTools(instance: DrupalMcpInstance, tools: readonly string[], stage: BoundStage | undefined): Promise<void> {
+async function requireModuleTools(instance: DrupalMcpInstance, tools: readonly string[], stage: BoundStage | undefined, read: boolean): Promise<void> {
   if (stage) stage.called = true;
   let names: string[];
   try {
     names = await listDrupalMcpToolNames(instance);
   } catch {
-    throw REFUSAL.capabilityUnconfirmed();
+    throw read ? REFUSAL.readUnconfirmed() : REFUSAL.capabilityUnconfirmed();
   }
-  for (const tool of tools) if (!names.includes(tool)) throw REFUSAL.capabilityMissing(tool);
+  for (const tool of tools) if (!names.includes(tool)) throw read ? REFUSAL.readCapabilityMissing() : REFUSAL.capabilityMissing(tool);
 }
 
 /** Every Cinatra module tool each bound tool path calls (a draft also needs
@@ -528,7 +528,7 @@ type ModuleCall = (tool: string, args: Record<string, unknown>) => Promise<unkno
 
 async function moduleTools(instance: DrupalMcpInstance, path: keyof typeof MODULE_TOOLS, stage: BoundStage | undefined): Promise<ModuleCall> {
   const tools: readonly string[] = MODULE_TOOLS[path];
-  await requireModuleTools(instance, tools, stage);
+  await requireModuleTools(instance, tools, stage, path === "read");
   return (tool, args) => {
     if (!tools.includes(tool)) throw new Error("A module call outside its path's gated tools.");
     return callDrupalMcp(instance, tool, args);
@@ -665,8 +665,9 @@ export function createDrupalPrimitiveHandlers() {
     // Cinatra module reader without a revision (never a write tool): first for
     // the node's editable field names, then for every one of them in the bound
     // translation. It returns the field values and the module's binding of
-    // that read, which a write tool takes as `expectedBinding`.
-    drupal_node_read_for_edit: async (request: ExtensionPrimitiveRequest<unknown>) => {
+    // that read, which a write tool takes as `expectedBinding`. Its own coded
+    // refusals are its answer (cinatra#5146); every other error is thrown.
+    drupal_node_read_for_edit: (request: ExtensionPrimitiveRequest<unknown>) => refusalAsResult(async () => {
       const input = nodeReadForEditSchema.parse(request.input);
       const nid = Number(input.nid);
       if (!Number.isSafeInteger(nid) || nid <= 0) throw new Error("Invalid nid: not a positive integer");
@@ -708,7 +709,7 @@ export function createDrupalPrimitiveHandlers() {
         available_fields: [...full.available_fields],
         binding,
       };
-    },
+    }),
 
     drupal_node_update: boundAware(async (request, stage) => {
       const parsed = nodeUpdateSchema.parse(request.input);
