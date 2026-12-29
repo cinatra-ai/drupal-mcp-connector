@@ -187,6 +187,8 @@ export async function ensureDrupalRemoteKeyReconciled(
   deps: DrupalDevSetupDeps,
   input: {
     instanceId: string;
+    /** The connection of the stored site; a new site has its id as connection. */
+    connectionId?: string;
     instanceName: string;
     siteUrl: string;
     widgetApiKey: string;
@@ -224,7 +226,7 @@ export async function ensureDrupalRemoteKeyReconciled(
   // 1. Resolve the stored Bearer (forceRefresh — bypass the cred cache).
   let storedBearer: string | null;
   try {
-    const cred = await deps.nango.getNangoCredentials(providerConfigKey, input.instanceId, {
+    const cred = await deps.nango.getNangoCredentials(providerConfigKey, input.connectionId ?? input.instanceId, {
       forceRefresh: true,
     });
     storedBearer =
@@ -672,13 +674,14 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
   // EVERY wire (create OR reuse). Reuse-first / probe-then-rotate; soft-fails.
   let reconcile = await ensureDrupalRemoteKeyReconciled(deps, {
     instanceId,
+    connectionId: existing?.nangoConnectionId,
     instanceName: existing?.name ?? LOCAL_DRUPAL.instanceName,
     siteUrl: LOCAL_DRUPAL.siteUrl,
     widgetApiKey: auth.apiKey,
   });
 
   // LOCAL-DEV NANGO-LATER TRANSITION: a row first wired WITHOUT Nango carries
-  // `nangoConnectionId=id` but NO actual Nango credential, so the reconcile
+  // a `nangoConnectionId` but NO actual Nango credential, so the reconcile
   // resolves nothing and — by design — does NOT mint. Unlike WordPress (whose
   // row stores the app password locally and can re-sync Nango from it), a
   // Drupal row keeps no local Bearer, so the ONLY way to heal an unresolved

@@ -316,6 +316,41 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     };
   }
 
+  /** Whether a stored entry has this connection, complete or not. */
+  function isConnectionInUse(connectionId: string, besideId?: string): boolean {
+    const { instances } = readSettings();
+    return (
+      Array.isArray(instances) &&
+      instances
+        .map((instance) => parseInstance(instance))
+        .some(({ id, nangoConnectionId }) => nangoConnectionId === connectionId && id !== besideId)
+    );
+  }
+
+  /**
+   * Removes the connection a site had, unless a stored entry has it. A failure is
+   * only logged: Nango may be unreachable, or the connection may be gone already.
+   */
+  async function removeUnusedConnection(site: DrupalInstanceSettings): Promise<void> {
+    if (isConnectionInUse(site.nangoConnectionId)) return;
+    try {
+      await deps.nango().removeNangoConnectionRecord("drupal", site.nangoConnectionId);
+    } catch (err) {
+      deps.warn(
+        `[drupal-api] removeNangoConnectionRecord failed for ${site.id} (ignored): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (deps.nango().isNangoConfigured()) {
+      try {
+        await deps.nango().deleteNangoConnection(site.providerConfigKey, site.nangoConnectionId);
+      } catch (err) {
+        deps.warn(
+          `[drupal-api] deleteNangoConnection failed for ${site.id} (ignored): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+
   function getDrupalAPISettings(): DrupalAPISettings {
     const settings = readSettings();
     return {
@@ -398,7 +433,10 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
 
     const id = existing?.id ?? randomUUID();
     const providerConfigKey = deps.nango().providerConfigKeys.drupal;
-    const connectionId = id; // per-instance UUID
+    // A new address gets a connection of its own, and the row switches both together.
+    const keepsConnection =
+      existing?.siteUrl === normalizedUrl && !isConnectionInUse(existing.nangoConnectionId, id);
+    const connectionId = keepsConnection ? existing.nangoConnectionId : existing ? randomUUID() : id;
 
     const now = new Date().toISOString();
 
@@ -455,6 +493,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       }
     }
 
+    let before: DrupalInstanceSettings | undefined;
     const next = storeInstance(changeInstances, {
       now,
       isThisSite: (instance) => instance.id === id,
@@ -464,6 +503,10 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
           throw new Error("The Drupal site was not saved, because it was removed in the meantime.");
         }
         if (!trimmedKey && stored?.siteUrl !== normalizedUrl) throw new Error(NEW_ADDRESS_NEEDS_KEY);
+        if (trimmedKey && stored?.nangoConnectionId !== existing?.nangoConnectionId) {
+          throw new Error("The Drupal site was not saved, because its connection was changed in the meantime.");
+        }
+        before = stored;
         return {
           id,
           name: trimmedName,
@@ -500,6 +543,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         },
         { multiple: true },
       );
+      if (before && before.nangoConnectionId !== connectionId) await removeUnusedConnection(before);
     }
 
     return next;
@@ -579,6 +623,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     const now = new Date().toISOString();
     const givenId = input.id?.trim();
     const newId = givenId || randomUUID();
+    const newConnectionId = givenId ? randomUUID() : newId;
     const inputOrgId = ownStringField(input, "orgId");
     const inputRunBy = ownStringField(input, "runBy");
     return storeInstance(instancesChanger(), {
@@ -592,10 +637,10 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
           id,
           name: trimmedName,
           siteUrl,
-          // Set ONLY so getDrupalAPISettings lists the row; no real Nango
-          // connection exists yet — the local-dev transition imports a Bearer once
-          // Nango is on.
-          nangoConnectionId: id,
+          // A stored site keeps its connection. For a new one this is set ONLY so
+          // getDrupalAPISettings lists the row; no real Nango connection exists yet —
+          // the local-dev transition imports a Bearer once Nango is on.
+          nangoConnectionId: (existing?.siteUrl && existing.nangoConnectionId) || newConnectionId,
           providerConfigKey: existing?.providerConfigKey ?? deps.nango().providerConfigKeys.drupal,
           // lastValidatedAt intentionally omitted — this row was NOT validated.
           createdAt: existing?.createdAt ?? now,
@@ -612,34 +657,19 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
   }
 
   /**
-   * Delete instance + clean up Nango pointer + best-effort remote connection
-   * delete. Errors during Nango cleanup are swallowed with a warning (Nango may
-   * be unreachable or the connection may already be gone).
+   * Delete instance + clean up its Nango pointer and remote connection, when no
+   * other entry has this connection.
    */
   async function deleteDrupalInstance(id: string): Promise<void> {
+    // An entry without an id counts as an entry with an empty one.
+    if (!id) throw new Error("Missing Drupal instance id.");
     let target: DrupalInstanceSettings | undefined;
     instancesChanger()((instances) => {
       const parsed = instances.map((instance) => parseInstance(instance));
       target = parsed.find((instance) => instance.id === id && instance.nangoConnectionId);
       return instances.filter((_, index) => parsed[index].id !== id);
     });
-    if (!target) return;
-    try {
-      await deps.nango().removeNangoConnectionRecord("drupal", target.nangoConnectionId);
-    } catch (err) {
-      deps.warn(
-        `[drupal-api] removeNangoConnectionRecord failed for ${target.id} (ignored): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    if (deps.nango().isNangoConfigured()) {
-      try {
-        await deps.nango().deleteNangoConnection(target.providerConfigKey, target.nangoConnectionId);
-      } catch (err) {
-        deps.warn(
-          `[drupal-api] deleteNangoConnection failed for ${target.id} (ignored): ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
+    if (target) await removeUnusedConnection(target);
   }
 
   async function listDrupalInstances(): Promise<DrupalInstanceSettings[]> {

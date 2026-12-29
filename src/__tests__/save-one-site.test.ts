@@ -42,10 +42,12 @@ const config = {
     // The host may run a change again when the row changed meanwhile.
     change(structuredClone(read));
     stored = JSON.parse(JSON.stringify(change(structuredClone(stored)))) as Row;
+    read = structuredClone(stored);
   },
 };
 
-const importNangoConnection = vi.fn(async () => meanwhile?.());
+const importNangoConnection = vi.fn(async (_connection: { connectionId: string }) => meanwhile?.());
+const deleteNangoConnection = vi.fn(async () => undefined);
 const saveNangoConnectionRecord = vi.fn(async () => undefined);
 const removeNangoConnectionRecord = vi.fn(async () => undefined);
 /** Every call of Nango goes through this. */
@@ -57,7 +59,7 @@ function client(settings: unknown = config) {
     ensureNangoConnectorIntegration: async () => null,
     importNangoConnection,
     getNangoCredentials: async () => ({ apiKey: KEY }),
-    deleteNangoConnection: async () => undefined,
+    deleteNangoConnection,
     removeNangoConnectionRecord,
     saveNangoConnectionRecord,
     providerConfigKeys: { drupal: "cinatra-drupal" },
@@ -136,21 +138,61 @@ describe("saving one Drupal site", () => {
     expect(saved.createdAt).toBe(saved.updatedAt);
   });
 
-  it("changing a site with a key stores the address and the connection of that save", async () => {
-    stored = { instances: [site("one", { siteUrl: "https://newer.example", nangoConnectionId: "newer-connection" })] };
+  it("a new address gets a connection of its own, and the row changes both together", async () => {
+    let connection = "";
+    meanwhile = () => {
+      connection = importNangoConnection.mock.calls[0]?.[0].connectionId ?? "";
+      expect(sites()).toEqual([site("one")]);
+    };
     await client().saveDrupalInstance({ ...NEW_SITE, id: "one" });
+    expect(connection).toMatch(/\S/);
+    expect(connection).not.toBe("one");
     expect(sites()).toHaveLength(1);
-    expect(sites()[0]).toMatchObject({ siteUrl: NEW_SITE.siteUrl, nangoConnectionId: "one" });
+    expect(sites()[0]).toMatchObject({ id: "one", siteUrl: NEW_SITE.siteUrl, nangoConnectionId: connection });
+    expect(saveNangoConnectionRecord).toHaveBeenCalledWith("drupal", expect.objectContaining({ connectionId: connection }), { multiple: true });
+    expect(removeNangoConnectionRecord.mock.calls).toEqual([["drupal", "one"]]);
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-drupal", "one"]]);
   });
 
-  it("changing a site with a key stores the connection of that key", async () => {
-    stored = { instances: [site("one", { nangoConnectionId: "newer-connection", providerConfigKey: "newer-provider" })] };
+  it("a new address keeps the connection before it when another stored entry has it", async () => {
+    stored = { instances: [site("one"), { id: "half", nangoConnectionId: "one" }] };
     await client().saveDrupalInstance({ ...NEW_SITE, id: "one" });
-    expect(importNangoConnection).toHaveBeenCalledWith(
-      expect.objectContaining({ connectionId: "one", providerConfigKey: "cinatra-drupal" }),
-    );
-    expect(sites()).toHaveLength(1);
-    expect(sites()[0]).toMatchObject({ nangoConnectionId: "one", providerConfigKey: "cinatra-drupal" });
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
+    expect(deleteNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it("a new key at the same address goes to the connection of the site", async () => {
+    read = { instances: [site("one", { nangoConnectionId: "its-connection", providerConfigKey: "older-provider" })] };
+    stored = structuredClone(read);
+    const change = { id: "one", name: "Newer name", siteUrl: "https://one.example/", mcpApiKey: KEY };
+    await client().saveDrupalInstance(change);
+    expect(importNangoConnection.mock.calls[0]?.[0]).toMatchObject({ connectionId: "its-connection" });
+    expect(sites()[0]).toMatchObject({ nangoConnectionId: "its-connection", providerConfigKey: "cinatra-drupal" });
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
+  });
+
+  it("a new key does not go to a connection that another stored entry has too", async () => {
+    read = { instances: [site("one"), site("two", { nangoConnectionId: "one" })] };
+    stored = structuredClone(read);
+    await client().saveDrupalInstance({ id: "one", name: "Newer name", siteUrl: "https://one.example", mcpApiKey: KEY });
+    const { connectionId } = importNangoConnection.mock.calls[0]![0];
+    expect(connectionId).not.toBe("one");
+    expect(sites()).toEqual([expect.objectContaining({ id: "one", nangoConnectionId: connectionId }), site("two", { nangoConnectionId: "one" })]);
+    expect(deleteNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the same address", "https://one.example"],
+    ["a new address", NEW_SITE.siteUrl],
+  ])("a save with a key at %s is refused when the site has another connection by then", async (_what, siteUrl) => {
+    const newer = site("one", { siteUrl: "https://newer.example", nangoConnectionId: "newer-connection" });
+    meanwhile = () => {
+      stored = { instances: [newer] };
+    };
+    await expect(client().saveDrupalInstance({ ...NEW_SITE, id: "one", siteUrl })).rejects.toThrow("not saved");
+    expect(sites()).toEqual([newer]);
+    expect(saveNangoConnectionRecord).not.toHaveBeenCalled();
+    expect(deleteNangoConnection).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -172,6 +214,12 @@ describe("saving one Drupal site", () => {
     const saved = await client().persistLocalDevDrupalInstanceUnvalidated(local);
     expect(saved).toMatchObject({ id: "local", nangoConnectionId: "local", orgId: "org-1", runBy: "user-1" });
     expect(sites().slice(1)).toEqual([site("two"), UNFINISHED]);
+    stored = { instances: [site("local", { siteUrl: local.siteUrl, nangoConnectionId: "its-connection" })] };
+    expect(await client().persistLocalDevDrupalInstanceUnvalidated(local)).toMatchObject({ nangoConnectionId: "its-connection" });
+    stored = { instances: [] };
+    const given = await client().persistLocalDevDrupalInstanceUnvalidated({ ...local, id: "given" });
+    expect(given.id).toBe("given");
+    expect(given.nangoConnectionId).not.toBe("given");
   });
 
   it("removing a site keeps the other sites as they are stored", async () => {
@@ -179,6 +227,24 @@ describe("saving one Drupal site", () => {
     await client().deleteDrupalInstance("one");
     expect(sites()).toEqual([site("two"), UNFINISHED]);
     expect(removeNangoConnectionRecord).toHaveBeenCalledWith("drupal", "newer-connection");
+  });
+
+  it("removing a site keeps a connection that another stored entry has too", async () => {
+    const half = { id: "half", nangoConnectionId: "one" };
+    for (const [id, left] of [["half", site("one")], ["one", half]] as const) {
+      stored = { instances: [site("one"), half] };
+      await client().deleteDrupalInstance(id);
+      expect(sites()).toEqual([left]);
+    }
+    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
+    expect(deleteNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it("an empty id names no site to remove", async () => {
+    stored = { instances: [site("one"), { nangoConnectionId: "one" }] };
+    const before = structuredClone(stored);
+    await expect(client().deleteDrupalInstance("")).rejects.toThrow("Missing Drupal instance id");
+    expect(stored).toEqual(before);
   });
 
   it("a host that cannot change one setting gets an error before anything is changed", async () => {

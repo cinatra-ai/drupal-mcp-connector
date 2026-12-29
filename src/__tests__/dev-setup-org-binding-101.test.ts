@@ -178,6 +178,21 @@ describe("dev setup binds the saved Drupal instance to the dev owner (drupal-mcp
     expect(h.vault.get(h.row()!.id)).toBe(MINTED);
   });
 
+  it("a site whose connection is not its id keeps its working key: that connection is read, and no key is minted", async () => {
+    const h = harness({ nango: true, probe: "registered" });
+    const input = { name: LOCAL_DRUPAL.instanceName, mcpApiKey: STORED };
+    const { id } = await h.client.saveDrupalInstance({ ...input, siteUrl: "http://localhost:8099" });
+    await h.client.saveDrupalInstance({ ...input, id, siteUrl: LOCAL_DRUPAL.siteUrl });
+    const connection = h.row()!.nangoConnectionId;
+    expect(connection).not.toBe(id);
+    h.vault.set(id, "another-made-up-key");
+    expect((await autoSetupLocalDrupal(h.deps)).status).toBe("already-wired");
+    expect(h.drupal.devProbeWithBearer).toHaveBeenCalledWith(LOCAL_DRUPAL.siteUrl, STORED);
+    expect(h.vault.get(connection)).toBe(STORED);
+    expect(h.row()!.nangoConnectionId).toBe(connection);
+    expect(h.hookCalls.filter((c) => c.input.mcpApiKey !== undefined)).toEqual([]);
+  });
+
   it("re-bind with Nango: an already-wired UNBOUND instance with a working key is bound on the next boot (no key save, no mint)", async () => {
     const h = harness({ nango: true, probe: "registered" });
     // The row as an earlier boot left it: saved with no binding.
