@@ -450,19 +450,21 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       isThisSite: (instance) => instance.id === id,
       replacesSameAddress: false,
       build: (stored) => {
-        // A site that is removed during its save comes back with its own fields.
-        const kept = stored ?? existing;
+        if (existing && !stored) {
+          throw new Error("The Drupal site was not saved, because it was removed in the meantime.");
+        }
         return {
           id,
           name: trimmedName,
           siteUrl: normalizedUrl,
-          nangoConnectionId: connectionId,
-          providerConfigKey,
-          lastValidatedAt: kept?.lastValidatedAt,
-          createdAt: kept?.createdAt ?? now,
+          // A save without a key keeps the connection that is stored at that moment.
+          nangoConnectionId: stored && !trimmedKey ? stored.nangoConnectionId : connectionId,
+          providerConfigKey: stored && !trimmedKey ? stored.providerConfigKey : providerConfigKey,
+          lastValidatedAt: stored?.lastValidatedAt,
+          createdAt: stored?.createdAt ?? now,
           updatedAt: now,
-          orgId: sessionBinding?.orgId ?? kept?.orgId,
-          runBy: sessionBinding?.runBy ?? kept?.runBy,
+          orgId: sessionBinding?.orgId ?? stored?.orgId,
+          runBy: sessionBinding?.runBy ?? stored?.runBy,
         };
       },
     });

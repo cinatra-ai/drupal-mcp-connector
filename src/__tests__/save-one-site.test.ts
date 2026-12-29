@@ -45,7 +45,10 @@ const config = {
 };
 
 const importNangoConnection = vi.fn(async () => meanwhile?.());
+const saveNangoConnectionRecord = vi.fn(async () => undefined);
 const removeNangoConnectionRecord = vi.fn(async () => undefined);
+/** Every call of Nango goes through this. */
+const askNango = vi.fn();
 
 function client(settings: unknown = config) {
   const nango = {
@@ -55,16 +58,17 @@ function client(settings: unknown = config) {
     getNangoCredentials: async () => ({ apiKey: KEY }),
     deleteNangoConnection: async () => undefined,
     removeNangoConnectionRecord,
-    saveNangoConnectionRecord: async () => undefined,
+    saveNangoConnectionRecord,
     providerConfigKeys: { drupal: "cinatra-drupal" },
   };
   const gate = {
     enforceInstanceConnectionUse: async () => ({ gated: false }),
     resolveTrustedSessionBinding: async () => null,
   };
+  askNango.mockReturnValue(nango as unknown as DrupalNangoSurfaceSlice);
   return buildDrupalInstanceClient({
     connectorConfig: () => settings as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
-    nango: () => nango as unknown as DrupalNangoSurfaceSlice,
+    nango: askNango,
     connectionGate: () => gate as unknown as DrupalConnectionGateSlice,
     warn: vi.fn(),
   });
@@ -102,12 +106,32 @@ describe("saving one Drupal site", () => {
     });
   });
 
-  it("a site that is removed during its save comes back with its own fields", async () => {
-    const bound = site("one", { orgId: "org-1", runBy: "user-1" });
-    read = { instances: [bound] };
-    stored = { instances: [site("two")] };
+  it("changing a site without a key keeps its connection as it is stored", async () => {
+    const newer = site("one", { nangoConnectionId: "newer-connection", providerConfigKey: "newer-provider" });
+    stored = { instances: [newer] };
     const saved = await client().saveDrupalInstance({ id: "one", name: "Newer name", siteUrl: "https://one.example" });
-    expect(sites()).toEqual([{ ...bound, name: "Newer name", updatedAt: saved.updatedAt }, site("two")]);
+    expect(sites()).toEqual([{ ...newer, name: "Newer name", updatedAt: saved.updatedAt }]);
+  });
+
+  it("changing a site with a key stores the connection of that key", async () => {
+    stored = { instances: [site("one", { nangoConnectionId: "newer-connection", providerConfigKey: "newer-provider" })] };
+    await client().saveDrupalInstance({ ...NEW_SITE, id: "one" });
+    expect(importNangoConnection).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: "one", providerConfigKey: "cinatra-drupal" }),
+    );
+    expect(sites()).toHaveLength(1);
+    expect(sites()[0]).toMatchObject({ nangoConnectionId: "one", providerConfigKey: "cinatra-drupal" });
+  });
+
+  it.each([
+    ["without a key", {}],
+    ["with a key", { mcpApiKey: KEY }],
+  ])("a site that is removed during its save %s stays removed", async (_way, key) => {
+    stored = { instances: [site("two")] };
+    const change = { id: "one", name: "Newer name", siteUrl: "https://one.example", ...key };
+    await expect(client().saveDrupalInstance(change)).rejects.toThrow("not saved");
+    expect(sites()).toEqual([site("two")]);
+    expect(saveNangoConnectionRecord).not.toHaveBeenCalled();
   });
 
   it("the local development save keeps the other sites as they are stored", async () => {
@@ -134,8 +158,7 @@ describe("saving one Drupal site", () => {
     await expect(older.saveDrupalInstance(NEW_SITE)).rejects.toThrow("not saved");
     await expect(older.persistLocalDevDrupalInstanceUnvalidated(local)).rejects.toThrow("not saved");
     await expect(older.deleteDrupalInstance("one")).rejects.toThrow("not saved");
-    expect(importNangoConnection).not.toHaveBeenCalled();
-    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
+    expect(askNango).not.toHaveBeenCalled();
     expect(stored).toBe(before);
   });
 });
