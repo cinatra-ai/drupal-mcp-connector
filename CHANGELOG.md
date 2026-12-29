@@ -5,6 +5,8 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Fixed: a save of one site keeps the sites beside it as they are stored at that moment. A site that is removed during its save stays removed, and the save is refused. A new address of a stored site needs the MCP API key. This needs a Cinatra version whose settings service has `update`.
+
 - feat(mcp): a reviewed change to a published page can change the public page. `drupal_node_publish` with `fields` and the binding of a published page writes them through the Cinatra module's `cinatra_write_published`, only if the page is unchanged since the read; the page stays published. Before, that binding was refused. Without `fields`, and on `drupal_node_update`, it still is. It never falls back to another tool: a site without the module tool refuses the write. Needs the Drupal module version with `cinatra_write_published`.
 
 - fix(read): on a site that serves only the Cinatra module tools, `drupal_node_get` answers an empty `body` and `summary` for a page type without a body field, as the generic read does. A body that exists but was not read stays left out.

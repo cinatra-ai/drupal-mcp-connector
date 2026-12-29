@@ -737,7 +737,7 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
   // dev owner carries no org, and a boot that reuses a working key makes no save
   // — so the row would stay unbound and every write denied. On every boot that
   // reused an EXISTING row without saving it, save it once more WITHOUT a key
-  // (name/URL/binding only; no Nango import) through `devSaveInstance`, so the
+  // (name/binding only; no Nango import) through `devSaveInstance`, so the
   // host binds this boot's dev owner. Only when the host offers the member (an
   // older host could not bind it). Soft-fails: a fixed note, never the error,
   // and the boot status is unchanged. The note claims nothing about the row: a

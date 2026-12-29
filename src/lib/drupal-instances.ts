@@ -99,7 +99,7 @@ export type SaveDrupalInstanceInput = {
    * Bearer token (from `drush mcp-tools:remote-key-create`).
    * - REQUIRED for new instances.
    * - OPTIONAL for edits; when blank, the existing Nango credential is
-   *   preserved and only the name/URL changes.
+   *   preserved and only the name changes. A new address needs the token.
    */
   mcpApiKey?: string;
   /**
@@ -147,10 +147,15 @@ export type DrupalConnectionGateSlice = Pick<
  * nangoSystem resolvers own the descriptive error).
  */
 export type DrupalInstanceStoreDeps = {
-  /** The host `connector-config` KV capability (read/write of the `drupal` row). */
+  /** The host `connector-config` KV capability (the `drupal` row). `update`
+   * applies a change to the row as it is stored at that moment and may run it
+   * more than once, so a change only computes. Without `update` a save fails. */
   connectorConfig(): {
     read<T>(connectorId: string, fallback: T): T;
-    write(connectorId: string, value: unknown): void;
+    update?(
+      connectorId: string,
+      change: (stored: Record<string, unknown>) => Record<string, unknown>,
+    ): void;
   };
   /** The connector-authored `nango-system` surface. */
   nango(): DrupalNangoSurfaceSlice;
@@ -180,6 +185,9 @@ export type DrupalInstanceClient = {
 };
 
 const CONFIG_KEY = "drupal";
+
+/** The stored key belongs to the stored address. */
+const NEW_ADDRESS_NEEDS_KEY = "Enter the MCP API key to change the address of the Drupal site.";
 
 /**
  * Strip trailing slashes via a LINEAR char-index trim (the form core's module
@@ -226,8 +234,86 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     return deps.connectorConfig().read<DrupalAPISettings>(CONFIG_KEY, { instances: [] });
   }
 
-  function writeSettings(value: DrupalAPISettings): void {
-    deps.connectorConfig().write(CONFIG_KEY, value);
+  /**
+   * Answers how to change the list of sites as it is stored at that moment; the
+   * sites beside the changed one stay as they are. A save that calls Nango takes
+   * this first, so a host without `update` refuses it at once.
+   */
+  function instancesChanger() {
+    const config = deps.connectorConfig();
+    if (typeof config.update !== "function") {
+      throw new Error(
+        "The Drupal settings were not saved: this version of Cinatra cannot change one setting. Update Cinatra.",
+      );
+    }
+    return (change: (instances: DrupalInstanceSettings[]) => DrupalInstanceSettings[]) =>
+      config.update?.(CONFIG_KEY, (stored) => ({
+        ...stored,
+        instances: change(
+          Array.isArray(stored.instances) ? (stored.instances as DrupalInstanceSettings[]) : [],
+        ),
+      }));
+  }
+
+  /** Puts one site in front of the stored list, in place of the entries it replaces. */
+  function storeInstance(
+    changeInstances: ReturnType<typeof instancesChanger>,
+    input: {
+      now: string;
+      isThisSite: (instance: DrupalInstanceSettings) => boolean;
+      /** Every entry with the same address gives way to this one. */
+      replacesSameAddress: boolean;
+      build: (existing: DrupalInstanceSettings | undefined) => DrupalInstanceSettings;
+    },
+  ): DrupalInstanceSettings {
+    let saved: DrupalInstanceSettings | undefined;
+    changeInstances((instances) => {
+      const parsed = instances.map((instance) => parseInstance(instance, input.now));
+      const next = input.build(parsed.find(input.isThisSite));
+      saved = next;
+      return [
+        next,
+        ...instances.filter(
+          (_, index) =>
+            parsed[index].id !== next.id &&
+            (!input.replacesSameAddress || parsed[index].siteUrl !== next.siteUrl),
+        ),
+      ];
+    });
+    if (!saved) throw new Error("The Drupal site was not saved.");
+    return saved;
+  }
+
+  /** `now` stands for a date that is not stored. */
+  function parseInstance(
+    entry: DrupalInstanceSettings | null,
+    now = new Date().toISOString(),
+  ): DrupalInstanceSettings {
+    const instance: Partial<DrupalInstanceSettings> = entry ?? {};
+    return {
+      id: String(instance.id ?? ""),
+      name: String(instance.name ?? "").trim(),
+      siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
+      nangoConnectionId: String(instance.nangoConnectionId ?? "").trim(),
+      providerConfigKey:
+        String(instance.providerConfigKey ?? "").trim() ||
+        deps.nango().providerConfigKeys.drupal,
+      lastValidatedAt:
+        typeof instance.lastValidatedAt === "string" ? instance.lastValidatedAt : undefined,
+      createdAt:
+        typeof instance.createdAt === "string"
+          ? instance.createdAt
+          : now,
+      updatedAt:
+        typeof instance.updatedAt === "string"
+          ? instance.updatedAt
+          : now,
+      // Optional multi-tenant install→org binding (cinatra#274).
+      orgId:
+        typeof instance.orgId === "string" ? instance.orgId.trim() || undefined : undefined,
+      runBy:
+        typeof instance.runBy === "string" ? instance.runBy.trim() || undefined : undefined,
+    };
   }
 
   function getDrupalAPISettings(): DrupalAPISettings {
@@ -235,30 +321,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     return {
       instances: Array.isArray(settings.instances)
         ? settings.instances
-            .map((instance) => ({
-              id: String(instance.id ?? ""),
-              name: String(instance.name ?? "").trim(),
-              siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
-              nangoConnectionId: String(instance.nangoConnectionId ?? "").trim(),
-              providerConfigKey:
-                String(instance.providerConfigKey ?? "").trim() ||
-                deps.nango().providerConfigKeys.drupal,
-              lastValidatedAt:
-                typeof instance.lastValidatedAt === "string" ? instance.lastValidatedAt : undefined,
-              createdAt:
-                typeof instance.createdAt === "string"
-                  ? instance.createdAt
-                  : new Date().toISOString(),
-              updatedAt:
-                typeof instance.updatedAt === "string"
-                  ? instance.updatedAt
-                  : new Date().toISOString(),
-              // Optional multi-tenant install→org binding (cinatra#274).
-              orgId:
-                typeof instance.orgId === "string" ? instance.orgId.trim() || undefined : undefined,
-              runBy:
-                typeof instance.runBy === "string" ? instance.runBy.trim() || undefined : undefined,
-            }))
+            .map((instance) => parseInstance(instance))
             // Require `nangoConnectionId` so only Nango-backed instances are
             // returned. Rows without a Nango pointer cannot be used for
             // credential lookup.
@@ -303,7 +366,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
    *      connectorKey, deferring local pointer write) → getNangoCredentials
    *      with forceRefresh:true equality check → persist instance row WITHOUT
    *      mcpApiKey → saveNangoConnectionRecord separately.
-   *   4. Edit-without-key path skips Nango calls and just rewrites name/URL.
+   *   4. Edit-without-key path skips Nango calls and just rewrites the name.
    */
   async function saveDrupalInstance(
     input: SaveDrupalInstanceInput,
@@ -314,8 +377,10 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     if (!trimmedName) throw new Error("Instance name is required.");
     if (!normalizedUrl) throw new Error("Site URL is required.");
 
-    const current = getDrupalAPISettings();
-    const existing = input.id ? current.instances.find((i) => i.id === input.id) : null;
+    const changeInstances = instancesChanger();
+    const existing = input.id
+      ? getDrupalAPISettings().instances.find((i) => i.id === input.id)
+      : null;
 
     const isNewInstance = !existing;
     if (isNewInstance && (!trimmedKey || trimmedKey.length < 8)) {
@@ -352,7 +417,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
 
     // When a key is provided (new instance OR rotation), run the full
     // ensure → import → readback flow. Otherwise (edit without key),
-    // skip Nango entirely — only name/URL are changing.
+    // skip Nango entirely — only the name is changing.
     if (trimmedKey) {
       await deps.nango().ensureNangoConnectorIntegration("drupal");
       await deps.nango().importNangoConnection({
@@ -390,34 +455,30 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       }
     }
 
-    const nextOrgId = sessionBinding?.orgId ?? existing?.orgId;
-    const nextRunBy = sessionBinding?.runBy ?? existing?.runBy;
-
-    const next: DrupalInstanceSettings = existing
-      ? {
-          ...existing,
-          name: trimmedName,
-          siteUrl: normalizedUrl,
-          nangoConnectionId: connectionId,
-          providerConfigKey,
-          updatedAt: now,
-          orgId: nextOrgId,
-          runBy: nextRunBy,
+    const next = storeInstance(changeInstances, {
+      now,
+      isThisSite: (instance) => instance.id === id,
+      replacesSameAddress: false,
+      build: (stored) => {
+        if (existing && !stored) {
+          throw new Error("The Drupal site was not saved, because it was removed in the meantime.");
         }
-      : {
+        if (!trimmedKey && stored?.siteUrl !== normalizedUrl) throw new Error(NEW_ADDRESS_NEEDS_KEY);
+        return {
           id,
           name: trimmedName,
           siteUrl: normalizedUrl,
-          nangoConnectionId: connectionId,
-          providerConfigKey,
-          createdAt: now,
+          // A save without a key keeps the connection that is stored at that moment.
+          nangoConnectionId: stored && !trimmedKey ? stored.nangoConnectionId : connectionId,
+          providerConfigKey: stored && !trimmedKey ? stored.providerConfigKey : providerConfigKey,
+          lastValidatedAt: stored?.lastValidatedAt,
+          createdAt: stored?.createdAt ?? now,
           updatedAt: now,
-          orgId: nextOrgId,
-          runBy: nextRunBy,
+          orgId: sessionBinding?.orgId ?? stored?.orgId,
+          runBy: sessionBinding?.runBy ?? stored?.runBy,
         };
-
-    const remaining = current.instances.filter((i) => i.id !== next.id);
-    writeSettings({ instances: [next, ...remaining] });
+      },
+    });
 
     // Local Nango pointer write happens AFTER cinatra DB persist + readback —
     // this keeps the pointer-before-readback gap closed.
@@ -515,44 +576,39 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       throw new Error("Instance name is required.");
     }
 
-    const current = getDrupalAPISettings();
-    const existing = input.id
-      ? current.instances.find((i) => i.id === input.id)
-      : current.instances.find((i) => i.siteUrl === siteUrl);
-
     const now = new Date().toISOString();
-    const id = input.id?.trim() || existing?.id || randomUUID();
+    const givenId = input.id?.trim();
+    const newId = givenId || randomUUID();
     const inputOrgId = ownStringField(input, "orgId");
     const inputRunBy = ownStringField(input, "runBy");
-    const binding =
-      inputOrgId && inputRunBy
-        ? { orgId: inputOrgId, runBy: inputRunBy }
-        : { orgId: existing?.orgId, runBy: existing?.runBy };
-    const next: DrupalInstanceSettings = {
-      id,
-      name: trimmedName,
-      siteUrl,
-      // Set ONLY so getDrupalAPISettings lists the row; no real Nango
-      // connection exists yet — the local-dev transition imports a Bearer once
-      // Nango is on.
-      nangoConnectionId: id,
-      providerConfigKey: existing?.providerConfigKey ?? deps.nango().providerConfigKeys.drupal,
-      // lastValidatedAt intentionally omitted — this row was NOT validated.
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-      // The multi-tenant install→org binding (cinatra#274): the complete pair
-      // the host added for the dev owner, else the existing one. This persist
-      // has no session and never resolves a binding itself.
-      orgId: binding.orgId,
-      runBy: binding.runBy,
-    };
-
-    const remaining = current.instances.filter(
-      (i) => i.id !== next.id && i.siteUrl !== next.siteUrl,
-    );
-    writeSettings({ instances: [next, ...remaining] });
-
-    return next;
+    return storeInstance(instancesChanger(), {
+      now,
+      isThisSite: (instance) => (givenId ? instance.id === givenId : instance.siteUrl === siteUrl),
+      replacesSameAddress: true,
+      build: (existing) => {
+        if (existing?.siteUrl && existing.siteUrl !== siteUrl) throw new Error(NEW_ADDRESS_NEEDS_KEY);
+        const id = existing?.id || newId;
+        return {
+          id,
+          name: trimmedName,
+          siteUrl,
+          // Set ONLY so getDrupalAPISettings lists the row; no real Nango
+          // connection exists yet — the local-dev transition imports a Bearer once
+          // Nango is on.
+          nangoConnectionId: id,
+          providerConfigKey: existing?.providerConfigKey ?? deps.nango().providerConfigKeys.drupal,
+          // lastValidatedAt intentionally omitted — this row was NOT validated.
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+          // The multi-tenant install→org binding (cinatra#274): the complete pair
+          // the host added for the dev owner, else the existing one. This persist
+          // has no session and never resolves a binding itself.
+          ...(inputOrgId && inputRunBy
+            ? { orgId: inputOrgId, runBy: inputRunBy }
+            : { orgId: existing?.orgId, runBy: existing?.runBy }),
+        };
+      },
+    });
   }
 
   /**
@@ -561,9 +617,12 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
    * be unreachable or the connection may already be gone).
    */
   async function deleteDrupalInstance(id: string): Promise<void> {
-    const current = getDrupalAPISettings();
-    const target = current.instances.find((i) => i.id === id);
-    writeSettings({ instances: current.instances.filter((i) => i.id !== id) });
+    let target: DrupalInstanceSettings | undefined;
+    instancesChanger()((instances) => {
+      const parsed = instances.map((instance) => parseInstance(instance));
+      target = parsed.find((instance) => instance.id === id && instance.nangoConnectionId);
+      return instances.filter((_, index) => parsed[index].id !== id);
+    });
     if (!target) return;
     try {
       await deps.nango().removeNangoConnectionRecord("drupal", target.nangoConnectionId);

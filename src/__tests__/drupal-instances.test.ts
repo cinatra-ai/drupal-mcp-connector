@@ -27,8 +27,8 @@ let CONFIG_STORE: Record<string, unknown> = {};
 
 function makeHarness() {
   const read = vi.fn(<T,>(key: string, fallback: T): T => (CONFIG_STORE[key] as T) ?? fallback);
-  const write = vi.fn((key: string, value: unknown) => {
-    CONFIG_STORE[key] = value;
+  const update = vi.fn((key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+    CONFIG_STORE[key] = change({ ...(CONFIG_STORE[key] as Record<string, unknown> | undefined) });
   });
   const nango = {
     isNangoConfigured: vi.fn(() => true),
@@ -51,12 +51,12 @@ function makeHarness() {
   const warn = vi.fn();
   const client = buildDrupalInstanceClient({
     connectorConfig: () =>
-      ({ read, write }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
+      ({ read, update }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
     nango: () => nango as unknown as DrupalNangoSurfaceSlice,
     connectionGate: () => gate as unknown as DrupalConnectionGateSlice,
     warn,
   });
-  return { client, nango, gate, warn, read, write };
+  return { client, nango, gate, warn, read, update };
 }
 
 let h: ReturnType<typeof makeHarness>;
@@ -158,7 +158,7 @@ describe("saveDrupalInstance credential persistence", () => {
     expect(h.nango.saveNangoConnectionRecord).not.toHaveBeenCalled();
   });
 
-  it("edit-without-key preserves existing Nango credential — skips Nango entirely, rewrites name/URL only", async () => {
+  it("edit-without-key preserves existing Nango credential — skips Nango entirely, rewrites the name only", async () => {
     // Pre-seed an instance.
     const existingId = "existing-uuid";
     CONFIG_STORE.drupal = {
@@ -178,13 +178,13 @@ describe("saveDrupalInstance credential persistence", () => {
     const result = await h.client.saveDrupalInstance({
       id: existingId,
       name: "New name",
-      siteUrl: "https://new.example.com",
+      siteUrl: "https://old.example.com",
       // mcpApiKey omitted — edit-without-key
     });
 
     expect(result.id).toBe(existingId);
     expect(result.name).toBe("New name");
-    expect(result.siteUrl).toBe("https://new.example.com");
+    expect(result.siteUrl).toBe("https://old.example.com");
     expect(result.nangoConnectionId).toBe(existingId);
 
     // No Nango calls — edit-without-key path

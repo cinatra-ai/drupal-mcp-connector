@@ -291,8 +291,8 @@ describe("register(ctx) — transport-DI deps binding (Stage 3)", () => {
     const { registerProvider, resolveProviders } = activateWithServices({
       "@cinatra-ai/host:connector-config": {
         read: <T,>(key: string, fallback: T): T => (store[key] as T) ?? fallback,
-        write: (key: string, value: unknown) => {
-          store[key] = value;
+        update: (key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+          store[key] = change({ ...(store[key] as Record<string, unknown> | undefined) });
         },
       },
     });
@@ -310,8 +310,8 @@ describe("register(ctx) — transport-DI deps binding (Stage 3)", () => {
     const impls = {
       "@cinatra-ai/host:connector-config": {
         read: <T,>(key: string, fallback: T): T => (store[key] as T) ?? fallback,
-        write: (key: string, value: unknown) => {
-          store[key] = value;
+        update: (key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+          store[key] = change({ ...(store[key] as Record<string, unknown> | undefined) });
         },
       },
       "@cinatra-ai/host:runtime-mode": { isDevelopment: () => false },
