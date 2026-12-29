@@ -189,12 +189,14 @@ export async function ensureDrupalRemoteKeyReconciled(
     instanceId: string;
     /** The connection of the stored site; a new site has its id as connection. */
     connectionId?: string;
+    /** The provider that is stored with it. */
+    providerConfigKey?: string;
     instanceName: string;
     siteUrl: string;
     widgetApiKey: string;
   },
 ): Promise<DrupalReconcileOutcome> {
-  const providerConfigKey = deps.nango.providerConfigKeys.drupal;
+  const providerConfigKey = input.providerConfigKey ?? deps.nango.providerConfigKeys.drupal;
 
   const rotate = async (reason: string): Promise<DrupalReconcileOutcome> => {
     const minted = mintDrupalRemoteKey(deps.helpers);
@@ -675,6 +677,7 @@ async function wireLocalDrupalInstance(deps: DrupalDevSetupDeps): Promise<Extens
   let reconcile = await ensureDrupalRemoteKeyReconciled(deps, {
     instanceId,
     connectionId: existing?.nangoConnectionId,
+    providerConfigKey: existing?.providerConfigKey,
     instanceName: existing?.name ?? LOCAL_DRUPAL.instanceName,
     siteUrl: LOCAL_DRUPAL.siteUrl,
     widgetApiKey: auth.apiKey,

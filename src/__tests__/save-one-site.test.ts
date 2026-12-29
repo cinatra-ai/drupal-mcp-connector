@@ -48,6 +48,7 @@ const config = {
 
 const importNangoConnection = vi.fn(async (_connection: { connectionId: string }) => meanwhile?.());
 const deleteNangoConnection = vi.fn(async () => undefined);
+const getNangoCredentials = vi.fn(async () => ({ apiKey: KEY }));
 const saveNangoConnectionRecord = vi.fn(async () => undefined);
 const removeNangoConnectionRecord = vi.fn(async () => undefined);
 /** Every call of Nango goes through this. */
@@ -58,7 +59,7 @@ function client(settings: unknown = config) {
     isNangoConfigured: () => true,
     ensureNangoConnectorIntegration: async () => null,
     importNangoConnection,
-    getNangoCredentials: async () => ({ apiKey: KEY }),
+    getNangoCredentials,
     deleteNangoConnection,
     removeNangoConnectionRecord,
     saveNangoConnectionRecord,
@@ -171,9 +172,8 @@ describe("saving one Drupal site", () => {
     expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
   });
 
-  it("a new key does not go to a connection that another stored entry has too", async () => {
-    read = { instances: [site("one"), site("two", { nangoConnectionId: "one" })] };
-    stored = structuredClone(read);
+  it("a new key does not go to a connection that another stored entry has too, also when an earlier read shows none", async () => {
+    stored = { instances: [site("one"), site("two", { nangoConnectionId: "one" })] };
     await client().saveDrupalInstance({ id: "one", name: "Newer name", siteUrl: "https://one.example", mcpApiKey: KEY });
     const { connectionId } = importNangoConnection.mock.calls[0]![0];
     expect(connectionId).not.toBe("one");
@@ -192,17 +192,40 @@ describe("saving one Drupal site", () => {
     await expect(client().saveDrupalInstance({ ...NEW_SITE, id: "one", siteUrl })).rejects.toThrow("not saved");
     expect(sites()).toEqual([newer]);
     expect(saveNangoConnectionRecord).not.toHaveBeenCalled();
-    expect(deleteNangoConnection).not.toHaveBeenCalled();
+    const { connectionId } = importNangoConnection.mock.calls[0]![0];
+    expect(removeNangoConnectionRecord.mock.calls).toEqual([["drupal", connectionId]]);
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-drupal", connectionId]]);
   });
 
   it.each([
-    ["without a key", {}],
-    ["with a key", { mcpApiKey: KEY }],
-  ])("a site that is removed during its save %s stays removed", async (_way, key) => {
+    ["the same address keeps the connection of the site", "https://one.example", 0],
+    ["a new address removes the connection it made", NEW_SITE.siteUrl, 1],
+  ])("a save whose key Nango does not give back at %s", async (_what, siteUrl, removed) => {
+    getNangoCredentials.mockResolvedValueOnce({ apiKey: "another-made-up-token" });
+    await expect(client().saveDrupalInstance({ ...NEW_SITE, id: "one", siteUrl })).rejects.toThrow("verification failed");
+    expect(sites()).toEqual([site("one")]);
+    expect(deleteNangoConnection).toHaveBeenCalledTimes(removed);
+    expect(deleteNangoConnection).not.toHaveBeenCalledWith("cinatra-drupal", "one");
+  });
+
+  it("a site that is removed at the end of its save leaves no connection", async () => {
+    saveNangoConnectionRecord.mockImplementationOnce(async () => {
+      stored = { instances: [site("one")] };
+    });
+    const { nangoConnectionId } = await client().saveDrupalInstance(NEW_SITE);
+    expect(removeNangoConnectionRecord.mock.calls).toEqual([["drupal", nangoConnectionId]]);
+    expect(deleteNangoConnection.mock.calls).toEqual([["cinatra-drupal", nangoConnectionId]]);
+  });
+
+  it.each([
+    ["without a key", {}, []],
+    ["with a key", { mcpApiKey: KEY }, [["cinatra-drupal", "one"]]],
+  ])("a site that is removed during its save %s stays removed", async (_way, key, removed) => {
     stored = { instances: [site("two")] };
     const change = { id: "one", name: "Newer name", siteUrl: "https://one.example", ...key };
     await expect(client().saveDrupalInstance(change)).rejects.toThrow("not saved");
     expect(sites()).toEqual([site("two")]);
+    expect(deleteNangoConnection.mock.calls).toEqual(removed);
     expect(saveNangoConnectionRecord).not.toHaveBeenCalled();
   });
 

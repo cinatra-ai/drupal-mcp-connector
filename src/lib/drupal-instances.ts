@@ -229,6 +229,8 @@ function extractApiKey(credentials: unknown): string | null {
   return null;
 }
 
+type SiteConnection = Pick<DrupalInstanceSettings, "id" | "nangoConnectionId" | "providerConfigKey">;
+
 export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): DrupalInstanceClient {
   function readSettings(): DrupalAPISettings {
     return deps.connectorConfig().read<DrupalAPISettings>(CONFIG_KEY, { instances: [] });
@@ -316,23 +318,33 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     };
   }
 
-  /** Whether a stored entry has this connection, complete or not. */
-  function isConnectionInUse(connectionId: string, besideId?: string): boolean {
-    const { instances } = readSettings();
-    return (
-      Array.isArray(instances) &&
-      instances
-        .map((instance) => parseInstance(instance))
-        .some(({ id, nangoConnectionId }) => nangoConnectionId === connectionId && id !== besideId)
-    );
+  /** The entries as they are stored at this moment, complete or not; a plain read may answer an earlier row. */
+  function storedInstances(): DrupalInstanceSettings[] {
+    let stored: DrupalInstanceSettings[] = [];
+    instancesChanger()((instances) => {
+      stored = instances.map((instance) => parseInstance(instance));
+      return instances;
+    });
+    return stored;
   }
 
-  /**
-   * Removes the connection a site had, unless a stored entry has it. A failure is
-   * only logged: Nango may be unreachable, or the connection may be gone already.
-   */
-  async function removeUnusedConnection(site: DrupalInstanceSettings): Promise<void> {
-    if (isConnectionInUse(site.nangoConnectionId)) return;
+  /** Removes those of these connections that no stored entry has. A failure does not stop the save. */
+  async function removeUnusedConnections(connections: SiteConnection[]): Promise<void> {
+    if (!connections.length) return;
+    try {
+      const used = new Set(storedInstances().map((instance) => instance.nangoConnectionId));
+      for (const connection of connections) {
+        if (!used.has(connection.nangoConnectionId)) await removeConnection(connection);
+      }
+    } catch (err) {
+      deps.warn(
+        `[drupal-api] an unused connection was not removed (ignored): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /** A failure is only logged: Nango may be unreachable, or the connection may be gone already. */
+  async function removeConnection(site: SiteConnection): Promise<void> {
     try {
       await deps.nango().removeNangoConnectionRecord("drupal", site.nangoConnectionId);
     } catch (err) {
@@ -406,6 +418,20 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
   async function saveDrupalInstance(
     input: SaveDrupalInstanceInput,
   ): Promise<DrupalInstanceSettings> {
+    const touched: SiteConnection[] = [];
+    try {
+      return await saveSite(input, touched);
+    } finally {
+      // After a refused save too: then no entry has the connection that the save made.
+      await removeUnusedConnections(touched);
+    }
+  }
+
+  /** `touched` gets the connection that the save writes to, and the one that the site had before. */
+  async function saveSite(
+    input: SaveDrupalInstanceInput,
+    touched: SiteConnection[],
+  ): Promise<DrupalInstanceSettings> {
     const trimmedName = input.name.trim();
     const normalizedUrl = normalizeSiteUrl(input.siteUrl);
     const trimmedKey = (input.mcpApiKey ?? "").trim();
@@ -435,7 +461,9 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     const providerConfigKey = deps.nango().providerConfigKeys.drupal;
     // A new address gets a connection of its own, and the row switches both together.
     const keepsConnection =
-      existing?.siteUrl === normalizedUrl && !isConnectionInUse(existing.nangoConnectionId, id);
+      Boolean(trimmedKey) &&
+      existing?.siteUrl === normalizedUrl &&
+      !storedInstances().some((other) => other.id !== id && other.nangoConnectionId === existing.nangoConnectionId);
     const connectionId = keepsConnection ? existing.nangoConnectionId : existing ? randomUUID() : id;
 
     const now = new Date().toISOString();
@@ -458,6 +486,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     // skip Nango entirely — only the name is changing.
     if (trimmedKey) {
       await deps.nango().ensureNangoConnectorIntegration("drupal");
+      touched.push({ id, nangoConnectionId: connectionId, providerConfigKey });
       await deps.nango().importNangoConnection({
         // NO connectorKey — defers saveNangoConnectionRecord.
         providerConfigKey,
@@ -543,7 +572,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         },
         { multiple: true },
       );
-      if (before && before.nangoConnectionId !== connectionId) await removeUnusedConnection(before);
+      if (before && before.nangoConnectionId !== connectionId) touched.push(before);
     }
 
     return next;
@@ -669,7 +698,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       target = parsed.find((instance) => instance.id === id && instance.nangoConnectionId);
       return instances.filter((_, index) => parsed[index].id !== id);
     });
-    if (target) await removeUnusedConnection(target);
+    if (target) await removeUnusedConnections([target]);
   }
 
   async function listDrupalInstances(): Promise<DrupalInstanceSettings[]> {

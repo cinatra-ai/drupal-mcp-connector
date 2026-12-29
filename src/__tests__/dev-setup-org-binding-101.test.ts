@@ -186,7 +186,9 @@ describe("dev setup binds the saved Drupal instance to the dev owner (drupal-mcp
     const connection = h.row()!.nangoConnectionId;
     expect(connection).not.toBe(id);
     h.vault.set(id, "another-made-up-key");
+    h.drupal.listInstances = () => h.client.getDrupalAPISettings().instances.map((i) => ({ ...i, providerConfigKey: "older-provider" }));
     expect((await autoSetupLocalDrupal(h.deps)).status).toBe("already-wired");
+    expect(h.deps.nango.getNangoCredentials).toHaveBeenLastCalledWith("older-provider", connection, { forceRefresh: true });
     expect(h.drupal.devProbeWithBearer).toHaveBeenCalledWith(LOCAL_DRUPAL.siteUrl, STORED);
     expect(h.vault.get(connection)).toBe(STORED);
     expect(h.row()!.nangoConnectionId).toBe(connection);
