@@ -91,11 +91,11 @@ export class DrupalEditRefusal extends Error {
   }
 }
 
-/** A bound write's refusal as the tool's RESULT: a flow step branches on
- * `code`; `message` is the fixed text, never input or site text. */
+/** The refusal of a bound write or of the read for an edit as the tool's
+ * RESULT: a flow step branches on `code`; `message` is the fixed text, never input or site text. */
 export type BoundRefusalResult = { ok: false; code: string; message: string };
 
-/** True for a result a bound write returned as a refusal. */
+/** True for a result a bound write or the read for an edit returned as a refusal. */
 export function isBoundRefusalResult(value: unknown): value is BoundRefusalResult {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
@@ -121,8 +121,12 @@ export const REFUSAL = {
     `The site does not offer ${tool}. A write bound to an earlier read needs the Cinatra Drupal module version with ${MODULE_WRITE_UNPUBLISHED} and ${MODULE_PUBLISH_UNPUBLISHED}, exposed through the site's MCP profile, and the account's permission to use it. Nothing was written.`),
   capabilityUnconfirmed: () => new DrupalEditRefusal("module_capability_missing",
     "The site's tool list could not be read, so the Cinatra Drupal module tools for a write bound to an earlier read could not be confirmed. Nothing was written."),
+  // The refusals of the read for an edit. A person reads them, so they name no
+  // tool. The first: the site lists no reader, or its answer has no complete binding.
   readCapabilityMissing: () => new DrupalEditRefusal("module_capability_missing",
-    `The site's Cinatra Drupal module did not return a complete binding (revisions, changed time, workflow and content fingerprints). The read for an edit needs the module version with ${MODULE_WRITE_UNPUBLISHED} and ${MODULE_PUBLISH_UNPUBLISHED}.`),
+    "This site does not offer this read. Update the Cinatra module on the site. If it is up to date, allow the read in the site's MCP settings and for the connected account. Then try again. Nothing was saved."),
+  readUnconfirmed: () => new DrupalEditRefusal("module_capability_missing",
+    "The site's list of tools could not be read, so the page was not read. Check that the site can be reached and that its connection works, then try again. Nothing was saved."),
   readChanged: () => new DrupalEditRefusal("node_changed",
     "The page changed between the module reads; read it again."),
   nodeChanged: () => new DrupalEditRefusal("node_changed",
@@ -454,6 +458,17 @@ export function editArgumentsOf(input: {
   const fields = coded("invalid_input", () => objectOrJsonText(input.fields, input.fieldsJson, FIELDS_ARGUMENT));
   const expectedFields = coded("invalid_input", () => objectOrJsonText(input.expectedFields, input.expectedFieldsJson, EXPECTED_FIELDS_ARGUMENT));
   return { fields, expectedFields, binding };
+}
+
+/** The answer of the read for an edit, or its own coded refusal as
+ * `{ ok: false, code, message }`. Every other error is thrown unchanged. */
+export async function refusalAsResult(body: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+  try {
+    return await body();
+  } catch (error) {
+    if (!(error instanceof DrupalEditRefusal)) throw error;
+    return { ok: false, code: error.code, message: error.text } satisfies BoundRefusalResult;
+  }
 }
 
 /** A bound write as a RESULT, never a throw: its own result with `ok: true`,

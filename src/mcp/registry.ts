@@ -248,11 +248,12 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
           actor: { actorType: "model", source: "agent" },
           mode: "agentic",
         });
-        // cinatra#3745: a bound write returns its refusal as data. Over MCP it
-        // also reads as a failure (isError) for a model; the structured result
-        // stays the same. Keyed on the call being bound, so no unbound result
-        // ever changes.
-        const refused = HANDLER_VALIDATED_TOOL_NAMES.has(name) && isBoundCall(input) && isBoundRefusalResult(result);
+        // cinatra#3745, cinatra#5146: a bound write and the read for an edit
+        // return their refusal as data. Over MCP it also reads as a failure
+        // (isError) for a model; the structured result stays the same. An
+        // unbound write's result never changes.
+        const returnsRefusals = name === "drupal_node_read_for_edit" || (HANDLER_VALIDATED_TOOL_NAMES.has(name) && isBoundCall(input));
+        const refused = returnsRefusals && isBoundRefusalResult(result);
         return {
           ...(refused ? { isError: true } : {}),
           content: [{ type: "text", text: JSON.stringify(result) }],
