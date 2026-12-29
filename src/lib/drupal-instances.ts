@@ -453,6 +453,18 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         if (existing && !stored) {
           throw new Error("The Drupal site was not saved, because it was removed in the meantime.");
         }
+        // The address and the connection belong together. A save without a key is refused when the address was
+        // changed meanwhile, and when it changes the address itself and the connection was changed meanwhile.
+        if (existing && stored && !trimmedKey) {
+          const reconnected =
+            stored.nangoConnectionId !== existing.nangoConnectionId ||
+            stored.providerConfigKey !== existing.providerConfigKey;
+          if (stored.siteUrl !== existing.siteUrl || (normalizedUrl !== existing.siteUrl && reconnected)) {
+            throw new Error(
+              "The Drupal site was not saved, because its address or its connection was changed in the meantime. Try again.",
+            );
+          }
+        }
         return {
           id,
           name: trimmedName,

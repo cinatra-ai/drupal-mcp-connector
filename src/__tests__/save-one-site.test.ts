@@ -113,6 +113,36 @@ describe("saving one Drupal site", () => {
     expect(sites()).toEqual([{ ...newer, name: "Newer name", updatedAt: saved.updatedAt }]);
   });
 
+  it.each([
+    ["its address", {}],
+    ["its address and its connection", { nangoConnectionId: "newer-connection", providerConfigKey: "newer-provider" }],
+  ])("changing a site without a key is refused when %s changed by then", async (_what, more) => {
+    const newer = site("one", { siteUrl: "https://newer.example", ...more });
+    stored = { instances: [newer, site("two")] };
+    for (const siteUrl of ["https://one.example", "https://moved.example"]) {
+      const change = { id: "one", name: "Newer name", siteUrl };
+      await expect(client().saveDrupalInstance(change)).rejects.toThrow("address or its connection was changed");
+    }
+    expect(sites()).toEqual([newer, site("two")]);
+  });
+
+  it.each([
+    ["connection", { nangoConnectionId: "newer-connection" }],
+    ["provider", { providerConfigKey: "newer-provider" }],
+  ])("a new address without a key is refused when the %s of the site changed by then", async (_what, more) => {
+    stored = { instances: [site("one", more)] };
+    const change = { id: "one", name: "Newer name", siteUrl: "https://moved.example" };
+    await expect(client().saveDrupalInstance(change)).rejects.toThrow("address or its connection was changed");
+    expect(sites()).toEqual([site("one", more)]);
+  });
+
+  it("changing a site with a key stores the address and the connection of that save", async () => {
+    stored = { instances: [site("one", { siteUrl: "https://newer.example", nangoConnectionId: "newer-connection" })] };
+    await client().saveDrupalInstance({ ...NEW_SITE, id: "one" });
+    expect(sites()).toHaveLength(1);
+    expect(sites()[0]).toMatchObject({ siteUrl: NEW_SITE.siteUrl, nangoConnectionId: "one" });
+  });
+
   it("changing a site with a key stores the connection of that key", async () => {
     stored = { instances: [site("one", { nangoConnectionId: "newer-connection", providerConfigKey: "newer-provider" })] };
     await client().saveDrupalInstance({ ...NEW_SITE, id: "one" });
