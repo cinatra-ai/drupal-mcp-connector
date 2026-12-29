@@ -5,6 +5,10 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- feat(mcp): a reviewed change to a published page can change the public page. `drupal_node_publish` with `fields` and the binding of a published page writes them through the Cinatra module's `cinatra_write_published`, only if the page is unchanged since the read; the page stays published. Before, that binding was refused. Without `fields`, and on `drupal_node_update`, it still is. It never falls back to another tool: a site without the module tool refuses the write. Needs the Drupal module version with `cinatra_write_published`.
+
+- fix(read): on a site that serves only the Cinatra module tools, `drupal_node_get` answers an empty `body` and `summary` for a page type without a body field, as the generic read does. A body that exists but was not read stays left out.
+
 - fix(read): `drupal_node_read_for_edit` returns its own refusals as `{ ok: false, code, message }`, as the bound writes do. Before, it threw them, and the person who started a run read only a general failure text. A site that does not offer this read, and one whose tool list cannot be read, are now answered with a sentence that says what to do.
 
 - refactor: the connector starts no agent. The code that passed a content edit to an agent was called by nobody and is removed, with the exports `./widget-chat-tool`
