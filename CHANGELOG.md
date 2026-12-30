@@ -5,6 +5,8 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Fixed: the local-development save that adds a site without a check works on the sites as they are stored at that moment, and is refused when it names a site that is not stored any more.
+
 - Fixed: a save on the settings page that names an id is refused when this site is not stored any more, and a save keeps the sites beside it as they are stored at that moment. This needs a Cinatra version whose settings service has `update`.
 
 - feat(mcp): a reviewed change to a published page can change the public page. `drupal_node_publish` with `fields` and the binding of a published page writes them through the Cinatra module's `cinatra_write_published`, only if the page is unchanged since the read; the page stays published. Before, that binding was refused. Without `fields`, and on `drupal_node_update`, it still is. It never falls back to another tool: a site without the module tool refuses the write. Needs the Drupal module version with `cinatra_write_published`.

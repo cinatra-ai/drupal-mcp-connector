@@ -320,6 +320,26 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     return sites.findIndex((site) => site.id === id && isComplete(site));
   }
 
+  /**
+   * The list with the saved site in front, without the listed sites it replaces. The other listed sites are written in
+   * the form in which the list is read, with their other fields; an entry that is not listed stays.
+   */
+  function withSite(
+    next: DrupalInstanceSettings,
+    instances: DrupalInstanceSettings[],
+    entries: DrupalInstanceSettings[],
+    replaces: (site: DrupalInstanceSettings) => boolean,
+  ): DrupalInstanceSettings[] {
+    const defaultProvider = deps.nango().providerConfigKeys.drupal;
+    const others = instances.flatMap((instance, index) => {
+      const site = entries[index];
+      if (!isComplete(site)) return [instance];
+      if (replaces(site)) return [];
+      return [{ ...instance, ...site, providerConfigKey: site.providerConfigKey || defaultProvider }];
+    });
+    return [next, ...others].map(withoutKey);
+  }
+
   function getDrupalAPISettings(): DrupalAPISettings {
     const settings = readSettings();
     return {
@@ -483,15 +503,8 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         orgId: sessionBinding?.orgId ?? existing?.orgId,
         runBy: sessionBinding?.runBy ?? existing?.runBy,
       };
-      // One id is one listed site. The other listed sites are written in the form in which the list is read, with
-      // their other fields; an entry that is not listed stays.
-      const others = instances.flatMap((instance, index) => {
-        const site = entries[index];
-        if (!isComplete(site)) return [instance];
-        if (site.id === id) return [];
-        return [{ ...instance, ...site, providerConfigKey: site.providerConfigKey || providerConfigKey }];
-      });
-      return [next, ...others].map(withoutKey);
+      // The saved id is one listed site.
+      return withSite(next, instances, entries, (site) => site.id === id);
     });
     if (!next) throw new Error("The Drupal site was not saved.");
 
@@ -591,42 +604,49 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       throw new Error("Instance name is required.");
     }
 
-    const current = getDrupalAPISettings();
-    const existing = input.id
-      ? current.instances.find((i) => i.id === input.id)
-      : current.instances.find((i) => i.siteUrl === siteUrl);
-
     const now = new Date().toISOString();
-    const id = input.id?.trim() || existing?.id || randomUUID();
+    // An id that is given has to be the one of a listed site. Only a save without an id adds a site.
+    const givenId = input.id || undefined;
+    const newId = randomUUID();
     const inputOrgId = ownStringField(input, "orgId");
     const inputRunBy = ownStringField(input, "runBy");
-    const binding =
-      inputOrgId && inputRunBy
-        ? { orgId: inputOrgId, runBy: inputRunBy }
-        : { orgId: existing?.orgId, runBy: existing?.runBy };
-    const next: DrupalInstanceSettings = {
-      id,
-      name: trimmedName,
-      siteUrl,
-      // Set ONLY so getDrupalAPISettings lists the row; no real Nango
-      // connection exists yet — the local-dev transition imports a Bearer once
-      // Nango is on.
-      nangoConnectionId: id,
-      providerConfigKey: existing?.providerConfigKey ?? deps.nango().providerConfigKeys.drupal,
-      // lastValidatedAt intentionally omitted — this row was NOT validated.
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-      // The multi-tenant install→org binding (cinatra#274): the complete pair
-      // the host added for the dev owner, else the existing one. This persist
-      // has no session and never resolves a binding itself.
-      orgId: binding.orgId,
-      runBy: binding.runBy,
-    };
-
-    const remaining = current.instances.filter(
-      (i) => i.id !== next.id && i.siteUrl !== next.siteUrl,
-    );
-    writeSettings({ instances: [next, ...remaining] });
+    let next: DrupalInstanceSettings | undefined;
+    instancesChanger()((instances) => {
+      const entries = instances.map((instance) => readEntry(instance, now));
+      const place = givenId
+        ? placeOf(entries, givenId)
+        : entries.findIndex((site) => isComplete(site) && site.siteUrl === siteUrl);
+      const existing: DrupalInstanceSettings | undefined = entries[place];
+      if (givenId && !existing) throw new Error(REMOVED_MEANWHILE);
+      const id = existing?.id ?? newId;
+      const binding =
+        inputOrgId && inputRunBy
+          ? { orgId: inputOrgId, runBy: inputRunBy }
+          : { orgId: existing?.orgId, runBy: existing?.runBy };
+      next = {
+        // The other stored fields stay as they are, without a key.
+        ...withoutKey(instances[place]),
+        id,
+        name: trimmedName,
+        siteUrl,
+        // Set ONLY so getDrupalAPISettings lists the row; no real Nango
+        // connection exists yet — the local-dev transition imports a Bearer once
+        // Nango is on.
+        nangoConnectionId: id,
+        providerConfigKey: existing?.providerConfigKey || deps.nango().providerConfigKeys.drupal,
+        // This row was NOT validated.
+        lastValidatedAt: undefined,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        // The multi-tenant install→org binding (cinatra#274): the complete pair
+        // the host added for the dev owner, else the existing one. This persist
+        // has no session and never resolves a binding itself.
+        orgId: binding.orgId,
+        runBy: binding.runBy,
+      };
+      return withSite(next, instances, entries, (site) => site.id === id || site.siteUrl === siteUrl);
+    });
+    if (!next) throw new Error("The Drupal site was not saved.");
 
     return next;
   }

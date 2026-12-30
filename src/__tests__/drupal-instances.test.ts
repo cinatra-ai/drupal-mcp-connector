@@ -799,3 +799,90 @@ describe("saving one site in the list as it is stored at that moment", () => {
     expect(h.write).not.toHaveBeenCalled();
   });
 });
+
+describe("the local-development save in the list as it is stored at that moment", () => {
+  const LOCAL = { name: "Local site", siteUrl: "http://localhost:8082" };
+  const stored = (id: string, more: Record<string, unknown> = {}) => ({
+    id,
+    name: `Site ${id}`,
+    siteUrl: `https://${id}.example`,
+    nangoConnectionId: id,
+    providerConfigKey: "cinatra-drupal",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-02T00:00:00.000Z",
+    ...more,
+  });
+  const HALF = { id: "half", siteUrl: LOCAL.siteUrl, another: 1 };
+
+  /** The plain read answers a list without sites; what is stored is only seen by a change. */
+  function setup(instances: unknown) {
+    const row = structuredClone({ another: { field: 1 }, instances });
+    const store: { drupal: unknown } = { drupal: row };
+    const client = buildDrupalInstanceClient({
+      connectorConfig: () =>
+        ({
+          read: () => ({ instances: [] }),
+          write: () => {
+            throw new Error("the whole row is not written");
+          },
+          update: (_key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+            store.drupal = change({ ...(store.drupal as Record<string, unknown>) });
+          },
+        }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
+      nango: () => ({ providerConfigKeys: { drupal: "cinatra-drupal" } }) as unknown as ReturnType<DrupalInstanceStoreDeps["nango"]>,
+      connectionGate: () => {
+        throw new Error("not asked");
+      },
+      warn: () => {},
+    });
+    return { row, store, save: (more: Record<string, unknown> = {}) => client.persistLocalDevDrupalInstanceUnvalidated({ ...LOCAL, ...more }) };
+  }
+
+  it.each([undefined, ""])("a save with the id %j adds a site in front and keeps the others", async (id) => {
+    const h = setup([stored("two"), null, HALF, "text"]);
+    const saved = await h.save({ id });
+    expect(saved).toMatchObject({ ...LOCAL, nangoConnectionId: saved.id, providerConfigKey: "cinatra-drupal" });
+    expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [saved, stored("two"), null, HALF, "text"] });
+  });
+
+  it("changes the first site at the address, keeps its other fields, and replaces every other site there, in every order", async () => {
+    const more = { siteUrl: `${LOCAL.siteUrl}/`, lastValidatedAt: "2026-01-02T00:00:00.000Z", orgId: "org-1", runBy: "user-1", another: 1 };
+    for (const [first, second] of [["one", "three"], ["three", "one"]]) {
+      const h = setup([stored(first, more), stored("two"), stored(second, more), HALF]);
+      const saved = await h.save();
+      const next = { ...stored(first, more), ...LOCAL, lastValidatedAt: undefined, updatedAt: saved.updatedAt };
+      expect(saved).toEqual(next);
+      expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [next, stored("two"), HALF] });
+    }
+  });
+
+  it("changes the site it names, which stays the only listed one with this id and at this address, in every order", async () => {
+    const same = stored("one", { siteUrl: "https://other.example", updatedAt: undefined });
+    const there = stored("three", LOCAL);
+    for (const instances of [[stored("one"), same, there, stored("two")], [there, stored("two"), stored("one"), same]]) {
+      const h = setup(instances);
+      const saved = await h.save({ id: "one" });
+      expect(saved).toMatchObject({ ...LOCAL, id: "one" });
+      expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [saved, stored("two")] });
+    }
+  });
+
+  it("is refused when the list does not have the id it names, and writes nothing", async () => {
+    for (const instances of [[stored("two"), null], [{ ...HALF, id: "one" }], [stored(" one ")], { one: stored("one") }, undefined]) {
+      const h = setup(instances);
+      await expect(h.save({ id: "one" })).rejects.toThrow("The Drupal site was not saved, because it was removed in the meantime.");
+      expect(h.store.drupal).toBe(h.row);
+      expect(h.row).toEqual({ another: { field: 1 }, instances });
+    }
+  });
+
+  it("writes the listed sites in the form in which the list is read, and no key", async () => {
+    const odd = { name: " Site two ", siteUrl: " https://two.example/ ", lastValidatedAt: 5, createdAt: 5, updatedAt: undefined, orgId: 5, runBy: " user-2 ", another: 1, mcpApiKey: "a-test-value" };
+    const h = setup([stored("42", { ...odd, id: 42, siteUrl: LOCAL.siteUrl, providerConfigKey: undefined }), stored("two", { ...odd, providerConfigKey: undefined })]);
+    const saved = await h.save();
+    const { updatedAt } = saved;
+    const read = { providerConfigKey: "cinatra-drupal", createdAt: updatedAt, updatedAt, orgId: undefined, runBy: "user-2", another: 1 };
+    expect(saved).toEqual(stored("42", { ...LOCAL, ...read }));
+    expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [saved, stored("two", read)] });
+  });
+});
