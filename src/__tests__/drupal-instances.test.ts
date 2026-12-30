@@ -575,6 +575,7 @@ describe("saving one site in the list as it is stored at that moment", () => {
     ["without a key", (id) => h.client.saveDrupalInstance({ ...ONE, id })],
     ["for local development", (id) => h.client.persistLocalDevDrupalInstanceUnvalidated({ ...LOCAL, id })],
   ];
+  const WITHOUT_KEY = SAVES.slice(1);
   const store = (...instances: unknown[]) => {
     CONFIG_STORE.drupal = { instances };
   };
@@ -606,11 +607,13 @@ describe("saving one site in the list as it is stored at that moment", () => {
     expect(h.nango.saveNangoConnectionRecord).not.toHaveBeenCalled();
   });
 
-  it.each(SAVES)("a save %s changes the site it names, also when an earlier read did not have it", async (_way, save) => {
+  it.each(SAVES)("a save %s changes the site it names, also when an earlier read did not have it", async (way, save) => {
     readEarlier();
     store(site("two"), site("one"));
-    expect(await save(" one ")).toMatchObject({ id: "one", createdAt: "2026-01-01T00:00:00.000Z" });
-    expect(sites().map(({ id }) => id)).toEqual(["one", "two"]);
+    const saved = await save(" one ");
+    const changed = way === "for local development" ? LOCAL : ONE;
+    expect(saved).toMatchObject({ ...changed, id: "one", nangoConnectionId: "one", createdAt: "2026-01-01T00:00:00.000Z" });
+    expect(sites()).toEqual([saved, site("two")]);
   });
 
   it.each(SAVES)("a save %s is refused when the site is removed right before it is stored", async (_way, save) => {
@@ -626,20 +629,23 @@ describe("saving one site in the list as it is stored at that moment", () => {
   it("a stored site that is not complete is saved only with a key", async () => {
     store(UNFINISHED);
     const change = { ...ONE, id: "unfinished" };
-    await expect(h.client.saveDrupalInstance(change)).rejects.toThrow("MCP API key is required");
+    for (const [, save] of WITHOUT_KEY) await expect(save("unfinished")).rejects.toThrow("MCP API key is required");
     expect(sites()).toEqual([UNFINISHED]);
     await h.client.saveDrupalInstance({ ...change, mcpApiKey: KEY });
     expect(sites()).toEqual([expect.objectContaining({ ...change, nangoConnectionId: "unfinished" })]);
   });
 
-  it("a save without a key is refused when the site is not complete any more right before it is stored", async () => {
+  it.each(WITHOUT_KEY)("a save %s is refused when the site is complete only at the start or only when it is stored", async (_way, save) => {
     const half = { id: "one", siteUrl: ONE.siteUrl };
-    h.update.mockImplementationOnce((_key, change) => {
-      change(structuredClone(CONFIG_STORE.drupal) as Record<string, unknown>);
-      store(half);
-    });
-    await expect(h.client.saveDrupalInstance({ ...ONE, id: "one" })).rejects.toThrow("MCP API key is required");
-    expect(sites()).toEqual([half]);
+    for (const [first, then] of [[site("one"), half], [half, site("one")]]) {
+      store(first);
+      h.update.mockImplementationOnce((_key, change) => {
+        change(structuredClone(CONFIG_STORE.drupal) as Record<string, unknown>);
+        store(then);
+      });
+      await expect(save("one")).rejects.toThrow("MCP API key is required");
+      expect(sites()).toEqual([then]);
+    }
   });
 
   it("adding a site for local development keeps a site at its address that is not complete", async () => {
@@ -682,8 +688,8 @@ describe("saving one site in the list as it is stored at that moment", () => {
       connectionGate: () => h.gate as unknown as DrupalConnectionGateSlice,
       warn: h.warn,
     });
-    await expect(older.saveDrupalInstance({ ...ONE, mcpApiKey: KEY })).rejects.toThrow("not saved");
-    await expect(older.persistLocalDevDrupalInstanceUnvalidated(LOCAL)).rejects.toThrow("not saved");
+    await expect(older.saveDrupalInstance({ ...ONE, mcpApiKey: KEY })).rejects.toThrow("cannot change one setting");
+    await expect(older.persistLocalDevDrupalInstanceUnvalidated(LOCAL)).rejects.toThrow("cannot change one setting");
     expect(nango).not.toHaveBeenCalled();
     expect(h.write).not.toHaveBeenCalled();
   });

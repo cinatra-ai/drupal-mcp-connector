@@ -587,8 +587,13 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     const isThisSite = (instance: DrupalInstanceSettings) =>
       givenId ? instance.id === givenId : isComplete(instance) && instance.siteUrl === siteUrl;
     const changeInstances = instancesChanger();
-    // An id that is given has to be in the stored row, now and when the site is stored.
-    if (givenId && !storedSites(changeInstances).some(isThisSite)) throw new Error(REMOVED_MEANWHILE);
+    // An id that is given has to be in the stored row, now and when the site is stored. This save has no key,
+    // so it does not complete a site.
+    if (givenId) {
+      const known = storedSites(changeInstances).find(isThisSite);
+      if (!known) throw new Error(REMOVED_MEANWHILE);
+      if (!isComplete(known)) throw new Error(KEY_REQUIRED);
+    }
     const inputOrgId = ownStringField(input, "orgId");
     const inputRunBy = ownStringField(input, "runBy");
     return storeInstance(changeInstances, {
@@ -597,6 +602,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       replacesSameAddress: true,
       build: (existing) => {
         if (givenId && !existing) throw new Error(REMOVED_MEANWHILE);
+        if (existing && !isComplete(existing)) throw new Error(KEY_REQUIRED);
         const id = existing?.id || newId;
         return {
           id,
