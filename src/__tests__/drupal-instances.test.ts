@@ -707,6 +707,28 @@ describe("saving one site in the list as it is stored at that moment", () => {
     });
   });
 
+  it.each(SAVES)("a save %s compares an id of blanks as it stands too", async (_way, save) => {
+    store(site("two"), site("  "));
+    const saved = await save("  ");
+    expect(saved).toMatchObject({ ...ONE, id: "  ", nangoConnectionId: "  " });
+    expect(sites()).toEqual([saved, site("two")]);
+    h.read.mockImplementation((() => CONFIG_STORE.drupal) as unknown as typeof h.read);
+    expect(h.client.getDrupalAPISettings().instances).toEqual([saved, site("two")]);
+    await expect(save(" ")).rejects.toThrow(REMOVED);
+    expect(sites()).toEqual([saved, site("two")]);
+  });
+
+  it.each([["changing", "one"], ["adding", undefined]])("%s a site keeps every other field of all entries, but no key", async (_way, id) => {
+    const more = { another: { field: 1 } };
+    const entries = [site("two", more), { ...UNFINISHED, ...more }, null, "text"];
+    const keyed = entries.map((entry) => (entry && typeof entry === "object" ? { ...entry, mcpApiKey: "a-key" } : entry));
+    store(site("one", { mcpApiKey: "a-key" }), ...keyed);
+    const saved = await h.client.saveDrupalInstance({ ...ONE, id, mcpApiKey: KEY });
+    expect(sites()).toEqual([saved, ...(id ? [] : [site("one")]), ...entries]);
+    expect(JSON.stringify(CONFIG_STORE.drupal)).not.toContain("mcpApiKey");
+    expect(saved).not.toHaveProperty("mcpApiKey");
+  });
+
   it("changing a site keeps its other fields as they are stored by then, and stores no key", async () => {
     const newer = site("one", { lastValidatedAt: "2026-01-03T00:00:00.000Z", orgId: "org-1", runBy: "user-1", another: { field: 1 } });
     afterTheFirstLook(() => store(site("two"), { ...newer, mcpApiKey: "a-key" }));

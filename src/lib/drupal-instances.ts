@@ -280,7 +280,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
   }
 
   /**
-   * One entry of the stored list, with its id as it stands. `now` stands for a date that is not stored, and a
+   * One entry of the stored list, with its id and its connection as they stand. `now` stands for a date that is not stored, and a
    * provider that is not stored stays empty, so nothing asks Nango here.
    */
   function readEntry(
@@ -292,7 +292,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       id: String(instance.id ?? ""),
       name: String(instance.name ?? "").trim(),
       siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
-      nangoConnectionId: String(instance.nangoConnectionId ?? "").trim(),
+      nangoConnectionId: String(instance.nangoConnectionId ?? ""),
       providerConfigKey: String(instance.providerConfigKey ?? "").trim(),
       lastValidatedAt:
         typeof instance.lastValidatedAt === "string" ? instance.lastValidatedAt : undefined,
@@ -302,6 +302,13 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       orgId: typeof instance.orgId === "string" ? instance.orgId.trim() || undefined : undefined,
       runBy: typeof instance.runBy === "string" ? instance.runBy.trim() || undefined : undefined,
     };
+  }
+
+  /** One entry as it is stored: a key belongs to Nango, so no entry of the list keeps one. */
+  function withoutKey(entry: DrupalInstanceSettings): DrupalInstanceSettings {
+    if (!entry || typeof entry !== "object" || !("mcpApiKey" in entry)) return entry;
+    const { mcpApiKey: _key, ...rest } = entry;
+    return rest as DrupalInstanceSettings;
   }
 
   function isComplete(instance: DrupalInstanceSettings): boolean {
@@ -377,8 +384,9 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     if (!normalizedUrl) throw new Error("Site URL is required.");
 
     const changeInstances = instancesChanger();
-    // An id that is given has to be in the stored row as it stands, now and when the site is stored.
-    const givenId = input.id?.trim() ? input.id : undefined;
+    // An id that is given has to be in the stored row as it stands, now and when the site is stored. Only a save
+    // without an id adds a site.
+    const givenId = input.id || undefined;
     const sites = givenId ? storedSites(changeInstances) : [];
     const known: DrupalInstanceSettings | undefined = givenId ? sites[placeOf(sites, givenId)] : undefined;
     if (givenId && !known) throw new Error(REMOVED_MEANWHILE);
@@ -463,11 +471,9 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       const existing: DrupalInstanceSettings | undefined = entries[place];
       if (givenId && !existing) throw new Error(REMOVED_MEANWHILE);
       if (!trimmedKey && !(existing && isComplete(existing))) throw new Error(KEY_REQUIRED);
-      // The other stored fields stay as they are; a key is never one of them.
-      const kept: Partial<DrupalInstanceSettings> & { mcpApiKey?: unknown } = { ...instances[place] };
-      delete kept.mcpApiKey;
       next = {
-        ...kept,
+        // The other stored fields stay as they are.
+        ...withoutKey(instances[place]),
         id,
         name: trimmedName,
         siteUrl: normalizedUrl,
@@ -478,7 +484,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         orgId: sessionBinding?.orgId ?? existing?.orgId,
         runBy: sessionBinding?.runBy ?? existing?.runBy,
       };
-      return [next, ...instances.filter((_, index) => index !== place)];
+      return [next, ...instances.filter((_, index) => index !== place)].map(withoutKey);
     });
     if (!next) throw new Error("The Drupal site was not saved.");
 
