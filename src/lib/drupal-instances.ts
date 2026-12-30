@@ -270,7 +270,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     let sites: DrupalInstanceSettings[] = [];
     try {
       changeInstances((instances) => {
-        sites = instances.map((instance) => parseInstance(instance));
+        sites = instances.map((instance) => readEntry(instance));
         throw onlyLooked;
       });
     } catch (error) {
@@ -279,19 +279,21 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     return sites;
   }
 
-  /** `now` stands for a date that is not stored. */
-  function parseInstance(
+  /**
+   * One entry of the stored list, with its id as it stands. `now` stands for a date that is not stored, and a
+   * provider that is not stored stays empty, so nothing asks Nango here.
+   */
+  function readEntry(
     entry: DrupalInstanceSettings | null,
     now = new Date().toISOString(),
   ): DrupalInstanceSettings {
     const instance: Partial<DrupalInstanceSettings> = entry ?? {};
     return {
-      id: String(instance.id ?? "").trim(),
+      id: String(instance.id ?? ""),
       name: String(instance.name ?? "").trim(),
       siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
       nangoConnectionId: String(instance.nangoConnectionId ?? "").trim(),
-      providerConfigKey:
-        String(instance.providerConfigKey ?? "").trim() || deps.nango().providerConfigKeys.drupal,
+      providerConfigKey: String(instance.providerConfigKey ?? "").trim(),
       lastValidatedAt:
         typeof instance.lastValidatedAt === "string" ? instance.lastValidatedAt : undefined,
       createdAt: typeof instance.createdAt === "string" ? instance.createdAt : now,
@@ -306,12 +308,22 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     return Boolean(instance.id && instance.name && instance.siteUrl && instance.nangoConnectionId);
   }
 
+  /** The place of the site with this id: a complete entry comes before one that is not. */
+  function placeOf(sites: DrupalInstanceSettings[], id: string): number {
+    const complete = sites.findIndex((site) => site.id === id && isComplete(site));
+    return complete >= 0 ? complete : sites.findIndex((site) => site.id === id);
+  }
+
   function getDrupalAPISettings(): DrupalAPISettings {
     const settings = readSettings();
     return {
       instances: Array.isArray(settings.instances)
         ? settings.instances
-            .map((instance) => parseInstance(instance))
+            .map((instance) => readEntry(instance))
+            .map((instance) => ({
+              ...instance,
+              providerConfigKey: instance.providerConfigKey || deps.nango().providerConfigKeys.drupal,
+            }))
             // Require `nangoConnectionId` so only Nango-backed instances are
             // returned. Rows without a Nango pointer cannot be used for
             // credential lookup.
@@ -365,9 +377,10 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     if (!normalizedUrl) throw new Error("Site URL is required.");
 
     const changeInstances = instancesChanger();
-    // An id that is given has to be in the stored row, now and when the site is stored.
-    const givenId = input.id?.trim();
-    const known = givenId ? storedSites(changeInstances).find((site) => site.id === givenId) : undefined;
+    // An id that is given has to be in the stored row as it stands, now and when the site is stored.
+    const givenId = input.id?.trim() ? input.id : undefined;
+    const sites = givenId ? storedSites(changeInstances) : [];
+    const known: DrupalInstanceSettings | undefined = givenId ? sites[placeOf(sites, givenId)] : undefined;
     if (givenId && !known) throw new Error(REMOVED_MEANWHILE);
 
     const isNewInstance = !known || !isComplete(known);
@@ -445,18 +458,21 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
 
     let next: DrupalInstanceSettings | undefined;
     changeInstances((instances) => {
-      const parsed = instances.map((instance) => parseInstance(instance, now));
-      const place = parsed.findIndex((site) => site.id === id);
-      const existing: DrupalInstanceSettings | undefined = parsed[place];
+      const entries = instances.map((instance) => readEntry(instance, now));
+      const place = givenId ? placeOf(entries, givenId) : -1;
+      const existing: DrupalInstanceSettings | undefined = entries[place];
       if (givenId && !existing) throw new Error(REMOVED_MEANWHILE);
       if (!trimmedKey && !(existing && isComplete(existing))) throw new Error(KEY_REQUIRED);
+      // The other stored fields stay as they are; a key is never one of them.
+      const kept: Partial<DrupalInstanceSettings> & { mcpApiKey?: unknown } = { ...instances[place] };
+      delete kept.mcpApiKey;
       next = {
+        ...kept,
         id,
         name: trimmedName,
         siteUrl: normalizedUrl,
         nangoConnectionId: connectionId,
         providerConfigKey,
-        lastValidatedAt: existing?.lastValidatedAt,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
         orgId: sessionBinding?.orgId ?? existing?.orgId,
