@@ -254,7 +254,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     }
     return (change: (instances: DrupalInstanceSettings[]) => DrupalInstanceSettings[]) =>
       config.update?.(CONFIG_KEY, (stored) => ({
-        ...stored,
+        ...withoutKey(stored),
         instances: change(
           Array.isArray(stored.instances) ? (stored.instances as DrupalInstanceSettings[]) : [],
         ),
@@ -304,11 +304,11 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     };
   }
 
-  /** One entry as it is stored: a key belongs to Nango, so no entry of the list keeps one. */
-  function withoutKey(entry: DrupalInstanceSettings): DrupalInstanceSettings {
-    if (!entry || typeof entry !== "object" || !("mcpApiKey" in entry)) return entry;
-    const { mcpApiKey: _key, ...rest } = entry;
-    return rest as DrupalInstanceSettings;
+  /** The row or one of its entries without a key: a key belongs to Nango, so neither keeps one. */
+  function withoutKey<T>(value: T): T {
+    if (!value || typeof value !== "object" || !("mcpApiKey" in value)) return value;
+    const { mcpApiKey: _key, ...rest } = value;
+    return rest as T;
   }
 
   function isComplete(instance: DrupalInstanceSettings): boolean {

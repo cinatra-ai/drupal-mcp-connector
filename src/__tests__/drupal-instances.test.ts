@@ -573,8 +573,13 @@ describe("saving one site in the list as it is stored at that moment", () => {
     ["with a key", (id) => h.client.saveDrupalInstance({ ...ONE, id, mcpApiKey: KEY })],
     ["without a key", (id) => h.client.saveDrupalInstance({ ...ONE, id })],
   ];
+  /** A copy is stored, so a change of the stored objects themselves shows against what a case expects. */
+  const storeRow = (row: unknown) => {
+    CONFIG_STORE.drupal = structuredClone(row);
+    return CONFIG_STORE.drupal;
+  };
   const store = (...instances: unknown[]) => {
-    CONFIG_STORE.drupal = { instances };
+    storeRow({ instances });
   };
   const sites = () => (CONFIG_STORE.drupal as { instances: { id: string }[] }).instances;
   /** What this process read earlier: a plain read answers it, a change works on what is stored. */
@@ -641,10 +646,11 @@ describe("saving one site in the list as it is stored at that moment", () => {
   it.each(SAVES)("a save %s is refused when the entry with this id is not in the list, and writes nothing", async (_way, save) => {
     const half = { id: "one", siteUrl: ONE.siteUrl };
     for (const [id, entry] of [["one", half], ["one", site("one", { nangoConnectionId: "  " })], ["42", { ...half, id: 42 }], [" ", site("one")]] as const) {
-      const stored = { instances: [site("two"), entry] };
-      CONFIG_STORE.drupal = stored;
+      const row = { instances: [site("two"), entry] };
+      const stored = storeRow(row);
       await expect(save(id)).rejects.toThrow(REMOVED);
       expect(CONFIG_STORE.drupal).toBe(stored);
+      expect(stored).toEqual(row);
     }
     store(site("one"));
     afterTheFirstLook(() => store(half));
@@ -677,10 +683,11 @@ describe("saving one site in the list as it is stored at that moment", () => {
   });
 
   it.each(SAVES)("a save %s that is refused writes nothing, whatever is stored", async (_way, save) => {
-    for (const stored of [{ instances: { one: site("one") } }, { instances: "one" }, { another: "setting" }, { instances: [site("two")] }]) {
-      CONFIG_STORE.drupal = stored;
+    for (const row of [{ instances: { one: site("one") } }, { instances: "one" }, { another: "setting" }, { instances: [site("two")] }]) {
+      const stored = storeRow(row);
       await expect(save("one")).rejects.toThrow(REMOVED);
       expect(CONFIG_STORE.drupal).toBe(stored);
+      expect(stored).toEqual(row);
     }
   });
 
@@ -694,7 +701,7 @@ describe("saving one site in the list as it is stored at that moment", () => {
 
   it("adding a site keeps what is stored during the save", async () => {
     whileNangoIsAsked(() => {
-      CONFIG_STORE.drupal = { another: "setting", instances: [site("two"), null, site("one"), UNFINISHED] };
+      storeRow({ another: "setting", instances: [site("two"), null, site("one"), UNFINISHED] });
     });
     const saved = await h.client.saveDrupalInstance({ name: "New", siteUrl: "https://new.example", mcpApiKey: KEY });
     expect(CONFIG_STORE.drupal).toEqual({
@@ -712,6 +719,23 @@ describe("saving one site in the list as it is stored at that moment", () => {
     expect(sites()).toEqual([saved, ...(id ? [] : [site("one")]), ...entries]);
     expect(JSON.stringify(CONFIG_STORE.drupal)).not.toContain("mcpApiKey");
     expect(saved).not.toHaveProperty("mcpApiKey");
+  });
+
+  it.each([["changing", "one"], ["adding", undefined]])("%s a site keeps every other setting of the row, but no key", async (_way, id) => {
+    const row = { another: { field: 1 }, instances: [site("one"), site("two")] };
+    storeRow({ ...row, mcpApiKey: "a-key" });
+    const saved = await h.client.saveDrupalInstance({ ...ONE, id, mcpApiKey: KEY });
+    expect(CONFIG_STORE.drupal).toEqual({ ...row, instances: [saved, ...(id ? [] : [site("one")]), site("two")] });
+    expect(JSON.stringify(CONFIG_STORE.drupal)).not.toContain("mcpApiKey");
+  });
+
+  it.each(["before", "after"])("a site beside it that stands %s it stays, whatever it has in common", async (order) => {
+    for (const other of [site("two", { siteUrl: ONE.siteUrl }), site("two", { nangoConnectionId: "one" }), { id: "one", siteUrl: ONE.siteUrl }]) {
+      store(...(order === "before" ? [other, site("one")] : [site("one"), other]));
+      const saved = await h.client.saveDrupalInstance({ ...ONE, id: "one" });
+      expect(saved).toMatchObject({ ...ONE, id: "one" });
+      expect(sites()).toEqual([saved, other]);
+    }
   });
 
   it("changing a site keeps its other fields as they are stored by then, and stores no key", async () => {
