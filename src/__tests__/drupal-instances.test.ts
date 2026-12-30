@@ -894,3 +894,130 @@ describe("the local-development save in the list as it is stored at that moment"
     expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [saved, stored("two", read)] });
   });
 });
+
+describe("removing a site from the list as it is stored at that moment", () => {
+  const stored = (id: string, more: Record<string, unknown> = {}) => ({
+    id,
+    name: `Site ${id}`,
+    siteUrl: `https://${id}.example`,
+    nangoConnectionId: id,
+    providerConfigKey: "cinatra-drupal",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-02T00:00:00.000Z",
+    ...more,
+  });
+  const HALF = { id: "one", siteUrl: "https://half.example", another: 1 };
+
+  /** The plain read answers a list without sites; what is stored is only seen by a change. */
+  function setup(instances: unknown) {
+    const store: { drupal: Record<string, unknown> } = { drupal: structuredClone({ another: { field: 1 }, instances }) };
+    const nango = {
+      providerConfigKeys: { drupal: "cinatra-drupal" },
+      isNangoConfigured: vi.fn(() => true),
+      removeNangoConnectionRecord: vi.fn(async () => undefined),
+      deleteNangoConnection: vi.fn(async () => undefined),
+    };
+    const warn = vi.fn();
+    const client = buildDrupalInstanceClient({
+      connectorConfig: () =>
+        ({
+          read: () => ({ instances: [] }),
+          write: () => {
+            throw new Error("the whole row is not written");
+          },
+          update: (_key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+            store.drupal = change({ ...store.drupal });
+          },
+        }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
+      nango: () => nango as unknown as ReturnType<DrupalInstanceStoreDeps["nango"]>,
+      connectionGate: () => {
+        throw new Error("not asked");
+      },
+      warn,
+    });
+    return { row: () => store.drupal, nango, warn, remove: (id: string) => client.deleteDrupalInstance(id) };
+  }
+
+  it("removes the site and its connection, and keeps the rest of the row", async () => {
+    const h = setup([stored("two", { another: 1 }), null, stored("one"), HALF, "text"]);
+    await h.remove("one");
+    expect(h.row()).toEqual({ another: { field: 1 }, instances: [stored("two", { another: 1 }), null, HALF, "text"] });
+    expect(h.nango.removeNangoConnectionRecord).toHaveBeenCalledExactlyOnceWith("drupal", "one");
+    expect(h.nango.deleteNangoConnection).toHaveBeenCalledExactlyOnceWith("cinatra-drupal", "one");
+  });
+
+  it("an id that the list does not have removes nothing", async () => {
+    for (const instances of [[HALF, stored("two")], [stored(" one ", { name: "One", nangoConnectionId: "one", siteUrl: "https://one.example" })]]) {
+      for (const id of ["one", ""]) {
+        const h = setup(instances);
+        await h.remove(id);
+        expect(h.row()).toEqual({ another: { field: 1 }, instances });
+        expect(h.nango.removeNangoConnectionRecord).not.toHaveBeenCalled();
+        expect(h.nango.deleteNangoConnection).not.toHaveBeenCalled();
+      }
+    }
+  });
+
+  it("keeps a connection that another entry names, in every order", async () => {
+    const others = [stored("two", { nangoConnectionId: "one" }), stored("two", { nangoConnectionId: "one", providerConfigKey: undefined }), { ...HALF, id: "half", nangoConnectionId: " one " }];
+    for (const other of others) {
+      for (const instances of [[stored("one"), other], [other, stored("one")]]) {
+        const h = setup(instances);
+        await h.remove("one");
+        expect(h.row().instances).toEqual([{ ...other, ...("name" in other ? { providerConfigKey: "cinatra-drupal" } : {}) }]);
+        expect(h.nango.removeNangoConnectionRecord).not.toHaveBeenCalled();
+        expect(h.nango.deleteNangoConnection).not.toHaveBeenCalled();
+      }
+    }
+  });
+
+  it("a connection with the same id under another provider is another one; the record belongs to the id", async () => {
+    const h = setup([stored("one"), stored("two", { nangoConnectionId: "one", providerConfigKey: "another-provider" })]);
+    await h.remove("one");
+    expect(h.row().instances).toEqual([stored("two", { nangoConnectionId: "one", providerConfigKey: "another-provider" })]);
+    expect(h.nango.removeNangoConnectionRecord).not.toHaveBeenCalled();
+    expect(h.nango.deleteNangoConnection).toHaveBeenCalledExactlyOnceWith("cinatra-drupal", "one");
+  });
+
+  it("keeps a connection that has the id of another listed site, in every order; under another provider only the record stays", async () => {
+    for (const id of ["two", " two "]) {
+      const other = stored(id, { name: "Two", siteUrl: "https://two.example", nangoConnectionId: "earlier" });
+      for (const providerConfigKey of ["cinatra-drupal", "another-provider"]) {
+        const one = stored("one", { nangoConnectionId: "two", providerConfigKey });
+        for (const instances of [[one, other], [other, one]]) {
+          const h = setup(instances);
+          await h.remove("one");
+          expect(h.row()).toEqual({ another: { field: 1 }, instances: [other] });
+          expect(h.nango.removeNangoConnectionRecord).not.toHaveBeenCalled();
+          expect(h.nango.deleteNangoConnection.mock.calls).toEqual(providerConfigKey === "cinatra-drupal" ? [] : [[providerConfigKey, "two"]]);
+        }
+      }
+    }
+  });
+
+  it("removes every listed site with the id, and each of their connections once", async () => {
+    const h = setup([stored("one"), stored("one", { nangoConnectionId: "first" }), stored("two"), stored("one")]);
+    await h.remove("one");
+    expect(h.row().instances).toEqual([stored("two")]);
+    expect(h.nango.removeNangoConnectionRecord.mock.calls).toEqual([["drupal", "first"], ["drupal", "one"]]);
+    expect(h.nango.deleteNangoConnection.mock.calls).toEqual([["cinatra-drupal", "first"], ["cinatra-drupal", "one"]]);
+    const turned = setup([stored("one"), stored("one", { nangoConnectionId: "last" })]);
+    await turned.remove("one");
+    expect(turned.row().instances).toEqual([]);
+    expect(turned.nango.deleteNangoConnection.mock.calls).toEqual([["cinatra-drupal", "one"], ["cinatra-drupal", "last"]]);
+  });
+
+  it("the site stays removed when Nango fails or is not configured", async () => {
+    const h = setup([stored("one"), stored("two")]);
+    h.nango.removeNangoConnectionRecord.mockRejectedValueOnce(new Error("first"));
+    h.nango.deleteNangoConnection.mockRejectedValueOnce(new Error("second"));
+    await h.remove("one");
+    expect(h.row()).toEqual({ another: { field: 1 }, instances: [stored("two")] });
+    expect(h.warn.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining("first"), expect.stringContaining("second")]);
+    h.nango.isNangoConfigured.mockReturnValue(false);
+    await h.remove("two");
+    expect(h.row().instances).toEqual([]);
+    expect(h.nango.removeNangoConnectionRecord).toHaveBeenLastCalledWith("drupal", "two");
+    expect(h.nango.deleteNangoConnection).toHaveBeenCalledTimes(1);
+  });
+});

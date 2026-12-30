@@ -236,10 +236,6 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     return deps.connectorConfig().read<DrupalAPISettings>(CONFIG_KEY, { instances: [] });
   }
 
-  function writeSettings(value: DrupalAPISettings): void {
-    deps.connectorConfig().write(CONFIG_KEY, value);
-  }
-
   /**
    * Answers how to change the list of sites as it is stored at that moment; the
    * sites beside the changed one stay as they are. The save of the settings page takes this first, so a
@@ -321,23 +317,26 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
   }
 
   /**
-   * The list with the saved site in front, without the listed sites it replaces. The other listed sites are written in
-   * the form in which the list is read, with their other fields; an entry that is not listed stays.
+   * The list without the listed sites that go. The other listed sites are written in the form in which the list is read,
+   * with their other fields; an entry that is not listed stays.
    */
-  function withSite(
-    next: DrupalInstanceSettings,
+  function otherSites(
     instances: DrupalInstanceSettings[],
     entries: DrupalInstanceSettings[],
-    replaces: (site: DrupalInstanceSettings) => boolean,
+    goes: (site: DrupalInstanceSettings) => boolean,
   ): DrupalInstanceSettings[] {
-    const defaultProvider = deps.nango().providerConfigKeys.drupal;
-    const others = instances.flatMap((instance, index) => {
-      const site = entries[index];
-      if (!isComplete(site)) return [instance];
-      if (replaces(site)) return [];
-      return [{ ...instance, ...site, providerConfigKey: site.providerConfigKey || defaultProvider }];
-    });
-    return [next, ...others].map(withoutKey);
+    return instances
+      .flatMap((instance, index) => {
+        const site = entries[index];
+        if (!isComplete(site)) return [instance];
+        return goes(site) ? [] : [{ ...instance, ...site, providerConfigKey: providerOf(site) }];
+      })
+      .map(withoutKey);
+  }
+
+  /** A site that is stored without a provider has the one of this connector. */
+  function providerOf(site: DrupalInstanceSettings): string {
+    return site.providerConfigKey || deps.nango().providerConfigKeys.drupal;
   }
 
   function getDrupalAPISettings(): DrupalAPISettings {
@@ -504,7 +503,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         runBy: sessionBinding?.runBy ?? existing?.runBy,
       };
       // The saved id is one listed site.
-      return withSite(next, instances, entries, (site) => site.id === id);
+      return [next, ...otherSites(instances, entries, (site) => site.id === id)];
     });
     if (!next) throw new Error("The Drupal site was not saved.");
 
@@ -644,7 +643,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         orgId: binding.orgId,
         runBy: binding.runBy,
       };
-      return withSite(next, instances, entries, (site) => site.id === id || site.siteUrl === siteUrl);
+      return [next, ...otherSites(instances, entries, (site) => site.id === id || site.siteUrl === siteUrl)];
     });
     if (!next) throw new Error("The Drupal site was not saved.");
 
@@ -657,26 +656,42 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
    * be unreachable or the connection may already be gone).
    */
   async function deleteDrupalInstance(id: string): Promise<void> {
-    const current = getDrupalAPISettings();
-    const target = current.instances.find((i) => i.id === id);
-    writeSettings({ instances: current.instances.filter((i) => i.id !== id) });
-    if (!target) return;
-    try {
-      await deps.nango().removeNangoConnectionRecord("drupal", target.nangoConnectionId);
-    } catch (err) {
-      deps.warn(
-        `[drupal-api] removeNangoConnectionRecord failed for ${target.id} (ignored): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    if (deps.nango().isNangoConfigured()) {
+    let removed: DrupalInstanceSettings[] = [];
+    let kept: DrupalInstanceSettings[] = [];
+    instancesChanger()((instances) => {
+      const entries = instances.map((instance) => readEntry(instance));
+      const goes = (site: DrupalInstanceSettings) => isComplete(site) && site.id === id;
+      removed = entries.filter(goes);
+      kept = entries.filter((site) => !goes(site));
+      return otherSites(instances, entries, goes);
+    });
+    // A connection, its provider and its id, is removed only when no other entry names it. A listed site also keeps the
+    // connection that has its own id: a save of this site with a key uses it, and may run at this moment.
+    const defaultProvider = deps.nango().providerConfigKeys.drupal;
+    for (const [index, { nangoConnectionId, ...site }] of removed.entries()) {
+      const providers = [...kept, ...removed.slice(index + 1)].flatMap((other) => [
+        ...(other.nangoConnectionId === nangoConnectionId ? [providerOf(other)] : []),
+        ...(isComplete(other) && other.id !== id && other.id.trim() === nangoConnectionId ? [defaultProvider] : []),
+      ]);
+      if (!providers.length) {
+        try {
+          await deps.nango().removeNangoConnectionRecord("drupal", nangoConnectionId);
+        } catch (err) {
+          warnIgnored("removeNangoConnectionRecord", id, err);
+        }
+      }
+      const provider = providerOf({ ...site, nangoConnectionId });
+      if (providers.includes(provider) || !deps.nango().isNangoConfigured()) continue;
       try {
-        await deps.nango().deleteNangoConnection(target.providerConfigKey, target.nangoConnectionId);
+        await deps.nango().deleteNangoConnection(provider, nangoConnectionId);
       } catch (err) {
-        deps.warn(
-          `[drupal-api] deleteNangoConnection failed for ${target.id} (ignored): ${err instanceof Error ? err.message : String(err)}`,
-        );
+        warnIgnored("deleteNangoConnection", id, err);
       }
     }
+  }
+
+  function warnIgnored(what: string, id: string, err: unknown): void {
+    deps.warn(`[drupal-api] ${what} failed for ${id} (ignored): ${err instanceof Error ? err.message : String(err)}`);
   }
 
   async function listDrupalInstances(): Promise<DrupalInstanceSettings[]> {
