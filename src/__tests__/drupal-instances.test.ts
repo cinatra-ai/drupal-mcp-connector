@@ -841,8 +841,11 @@ describe("the local-development save in the list as it is stored at that moment"
   it.each([undefined, ""])("a save with the id %j adds a site in front and keeps the others", async (id) => {
     const h = setup([stored("two"), null, HALF, "text"]);
     const saved = await h.save({ id });
-    expect(saved).toMatchObject({ ...LOCAL, nangoConnectionId: saved.id, providerConfigKey: "cinatra-drupal" });
-    expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [saved, stored("two"), null, HALF, "text"] });
+    const { id: added, updatedAt } = saved;
+    expect(["two", "half", "", undefined]).not.toContain(added);
+    const next = { ...LOCAL, id: added, nangoConnectionId: added, providerConfigKey: "cinatra-drupal", createdAt: updatedAt, updatedAt };
+    expect(saved).toEqual(next);
+    expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [next, stored("two"), null, HALF, "text"] });
   });
 
   it("changes the first site at the address, keeps its other fields, and replaces every other site there, in every order", async () => {
@@ -852,18 +855,23 @@ describe("the local-development save in the list as it is stored at that moment"
       const saved = await h.save();
       const next = { ...stored(first, more), ...LOCAL, lastValidatedAt: undefined, updatedAt: saved.updatedAt };
       expect(saved).toEqual(next);
+      expect(saved.updatedAt).not.toBe(stored(first).updatedAt);
       expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [next, stored("two"), HALF] });
     }
   });
 
-  it("changes the site it names, which stays the only listed one with this id and at this address, in every order", async () => {
-    const same = stored("one", { siteUrl: "https://other.example", updatedAt: undefined });
-    const there = stored("three", LOCAL);
-    for (const instances of [[stored("one"), same, there, stored("two")], [there, stored("two"), stored("one"), same]]) {
-      const h = setup(instances);
-      const saved = await h.save({ id: "one" });
-      expect(saved).toMatchObject({ ...LOCAL, id: "one" });
-      expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [saved, stored("two")] });
+  it("changes the first site with the id it names, which stays the only listed one with this id and at this address, in every order", async () => {
+    const one = stored("one", { another: "one" });
+    const same = stored("one", { siteUrl: "https://other.example", updatedAt: undefined, another: "same" });
+    const there = stored("three", { ...LOCAL, another: "there" });
+    for (const [first, second] of [[one, same], [same, one]]) {
+      for (const instances of [[first, second, there, stored("two")], [there, stored("two"), first, second]]) {
+        const h = setup(instances);
+        const saved = await h.save({ id: "one" });
+        const next = { ...first, ...LOCAL, lastValidatedAt: undefined, updatedAt: saved.updatedAt };
+        expect(saved).toEqual(next);
+        expect(h.store.drupal).toEqual({ another: { field: 1 }, instances: [next, stored("two")] });
+      }
     }
   });
 
