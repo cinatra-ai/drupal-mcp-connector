@@ -9,6 +9,7 @@
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
+import { sortMcpInstances } from "../deps";
 import {
   buildDrupalInstanceClient,
   type DrupalConnectionGateSlice,
@@ -29,6 +30,9 @@ function makeHarness() {
   const read = vi.fn(<T,>(key: string, fallback: T): T => (CONFIG_STORE[key] as T) ?? fallback);
   const write = vi.fn((key: string, value: unknown) => {
     CONFIG_STORE[key] = value;
+  });
+  const update = vi.fn((key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+    CONFIG_STORE[key] = change({ ...(CONFIG_STORE[key] as Record<string, unknown> | undefined) });
   });
   const nango = {
     isNangoConfigured: vi.fn(() => true),
@@ -51,12 +55,12 @@ function makeHarness() {
   const warn = vi.fn();
   const client = buildDrupalInstanceClient({
     connectorConfig: () =>
-      ({ read, write }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
+      ({ read, write, update }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
     nango: () => nango as unknown as DrupalNangoSurfaceSlice,
     connectionGate: () => gate as unknown as DrupalConnectionGateSlice,
     warn,
   });
-  return { client, nango, gate, warn, read, write };
+  return { client, nango, gate, warn, read, write, update };
 }
 
 let h: ReturnType<typeof makeHarness>;
@@ -548,5 +552,250 @@ describe("listDrupalInstances / getDrupalAPIStatus", () => {
         { id: "old", name: "Old", siteUrl: "https://old.example.com", lastValidatedAt: "2026-01-02T00:00:00Z" },
       ],
     });
+  });
+});
+
+describe("saving one site in the list as it is stored at that moment", () => {
+  const site = (id: string, more: Record<string, unknown> = {}) => ({
+    id,
+    name: `Site ${id}`,
+    siteUrl: `https://${id}.example`,
+    nangoConnectionId: id,
+    providerConfigKey: "cinatra-drupal",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-02T00:00:00.000Z",
+    ...more,
+  });
+  /** A site that is not complete: it is not listed, and it stays on the row as it is. */
+  const UNFINISHED = { id: "unfinished", siteUrl: "http://localhost:8082" };
+  const REMOVED = "The Drupal site was not saved, because it was removed in the meantime.";
+  const ONE = { name: "Newer", siteUrl: "https://one.example" };
+  const SAVES: [string, (id?: string) => Promise<unknown>][] = [
+    ["with a key", (id) => h.client.saveDrupalInstance({ ...ONE, id, mcpApiKey: KEY })],
+    ["without a key", (id) => h.client.saveDrupalInstance({ ...ONE, id })],
+  ];
+  /** A copy is stored, so a change of the stored objects themselves shows against what a case expects. */
+  const storeRow = (row: unknown) => {
+    CONFIG_STORE.drupal = structuredClone(row);
+    return CONFIG_STORE.drupal;
+  };
+  const store = (...instances: unknown[]) => {
+    storeRow({ instances });
+  };
+  const sites = () => (CONFIG_STORE.drupal as { instances: { id: string }[] }).instances;
+  /** What this process read earlier: a plain read answers it, a change works on what is stored. */
+  const readEarlier = (...instances: unknown[]) =>
+    h.read.mockImplementation((() => structuredClone({ instances })) as unknown as typeof h.read);
+  /** The row changes right after the save has looked at it first. */
+  const afterTheFirstLook = (change: () => void) =>
+    h.update.mockImplementationOnce((_key, look) => {
+      try {
+        look(structuredClone(CONFIG_STORE.drupal) as Record<string, unknown>);
+      } finally {
+        change();
+      }
+    });
+  const whileNangoIsAsked = (change: () => void) =>
+    h.nango.importNangoConnection.mockImplementationOnce(async () => {
+      change();
+      return null;
+    });
+
+  beforeEach(() => {
+    h.nango.getNangoCredentials.mockResolvedValue({ apiKey: KEY });
+    readEarlier(site("one"));
+    store(site("one"));
+  });
+
+  it.each(SAVES)("a save %s that names an id is refused when the stored row does not have it", async (_way, save) => {
+    // What was read earlier does not count, whether it has the site or not.
+    for (const earlier of [[site("one")], []]) {
+      readEarlier(...earlier);
+      store(site("two"), UNFINISHED);
+      await expect(save("one")).rejects.toThrow(REMOVED);
+      expect(sites()).toEqual([site("two"), UNFINISHED]);
+    }
+    expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+    expect(h.nango.saveNangoConnectionRecord).not.toHaveBeenCalled();
+  });
+
+  it.each(SAVES)("a save %s changes the site it names, also when an earlier read did not have it", async (_way, save) => {
+    readEarlier();
+    store(site("two"), site("one"));
+    const saved = await save("one");
+    expect(saved).toMatchObject({ ...ONE, id: "one", nangoConnectionId: "one", createdAt: "2026-01-01T00:00:00.000Z" });
+    expect(sites()).toEqual([saved, site("two")]);
+  });
+
+  it.each(SAVES)("a save %s compares the id as it is stored, spaces around it too", async (_way, save) => {
+    store(site("two"), site(" one "));
+    await expect(save("one")).rejects.toThrow(REMOVED);
+    store(site(" one "), site("one"));
+    const saved = await save("one");
+    expect(saved).toMatchObject({ ...ONE, id: "one" });
+    const beside = sites()[1] as { id: string };
+    expect(sites()).toEqual([saved, beside]);
+    expect(beside).toMatchObject({ id: " one ", siteUrl: "https:// one .example" });
+    expect(await save(" one ")).toMatchObject({ ...ONE, id: " one " });
+  });
+
+  it("a complete site comes before an entry with the same id that is not complete", async () => {
+    const half = { id: "one", siteUrl: "https://half.example" };
+    store(half, site("one"));
+    const saved = await h.client.saveDrupalInstance({ ...ONE, id: "one" });
+    expect(sites()).toEqual([saved, half]);
+  });
+
+  it.each(SAVES)("a save %s is refused when the entry with this id is not in the list, and writes nothing", async (_way, save) => {
+    const half = { id: "one", siteUrl: ONE.siteUrl };
+    for (const [id, entry] of [["one", half], ["one", site("one", { nangoConnectionId: "  " })], ["42", { ...half, id: 42 }], [" ", site("one")]] as const) {
+      const row = { instances: [site("two"), entry] };
+      const stored = storeRow(row);
+      await expect(save(id)).rejects.toThrow(REMOVED);
+      expect(CONFIG_STORE.drupal).toBe(stored);
+      expect(stored).toEqual(row);
+    }
+    store(site("one"));
+    afterTheFirstLook(() => store(half));
+    await expect(save("one")).rejects.toThrow(REMOVED);
+    expect(sites()).toEqual([half]);
+    expect(h.nango.saveNangoConnectionRecord).not.toHaveBeenCalled();
+  });
+
+  it("the stored sites are looked at without Nango", async () => {
+    const nango = vi.fn(() => {
+      throw new Error("no answer");
+    });
+    const client = buildDrupalInstanceClient({
+      connectorConfig: () => ({ read: h.read, write: h.write, update: h.update }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
+      nango,
+      connectionGate: () => h.gate as unknown as DrupalConnectionGateSlice,
+      warn: h.warn,
+    });
+    store(site("two", { providerConfigKey: undefined }), { ...UNFINISHED, providerConfigKey: undefined });
+    await expect(client.saveDrupalInstance({ ...ONE, id: "one", mcpApiKey: KEY })).rejects.toThrow(REMOVED);
+    await expect(client.saveDrupalInstance({ ...ONE, id: "unfinished", mcpApiKey: KEY })).rejects.toThrow(REMOVED);
+    expect(nango).not.toHaveBeenCalled();
+  });
+
+  it.each(SAVES)("a save %s is refused when the site is removed right before it is stored", async (_way, save) => {
+    afterTheFirstLook(() => store(site("two")));
+    await expect(save("one")).rejects.toThrow(REMOVED);
+    expect(sites()).toEqual([site("two")]);
+    expect(h.nango.saveNangoConnectionRecord).not.toHaveBeenCalled();
+  });
+
+  it.each(SAVES)("a save %s that is refused writes nothing, whatever is stored", async (_way, save) => {
+    for (const row of [{ instances: { one: site("one") } }, { instances: "one" }, { another: "setting" }, { instances: [site("two")] }]) {
+      const stored = storeRow(row);
+      await expect(save("one")).rejects.toThrow(REMOVED);
+      expect(CONFIG_STORE.drupal).toBe(stored);
+      expect(stored).toEqual(row);
+    }
+  });
+
+  it("an error of the settings service comes back from the first look", async () => {
+    h.update.mockImplementationOnce(() => {
+      throw new Error("not stored");
+    });
+    await expect(h.client.saveDrupalInstance({ ...ONE, id: "one", mcpApiKey: KEY })).rejects.toThrow("not stored");
+    expect(h.nango.importNangoConnection).not.toHaveBeenCalled();
+  });
+
+  it("adding a site keeps what is stored during the save", async () => {
+    whileNangoIsAsked(() => {
+      storeRow({ another: "setting", instances: [site("two"), null, site("one"), UNFINISHED] });
+    });
+    const saved = await h.client.saveDrupalInstance({ name: "New", siteUrl: "https://new.example", mcpApiKey: KEY });
+    expect(CONFIG_STORE.drupal).toEqual({
+      another: "setting",
+      instances: [saved, site("two"), null, site("one"), UNFINISHED],
+    });
+  });
+
+  it.each([["changing", "one"], ["adding", undefined]])("%s a site keeps every other field of all entries, but no key", async (_way, id) => {
+    const more = { another: { field: 1 } };
+    const entries = [site("two", more), { ...UNFINISHED, ...more }, null, "text"];
+    const keyed = entries.map((entry) => (entry && typeof entry === "object" ? { ...entry, mcpApiKey: "a-key" } : entry));
+    store(site("one", { mcpApiKey: "a-key" }), ...keyed);
+    const saved = await h.client.saveDrupalInstance({ ...ONE, id, mcpApiKey: KEY });
+    expect(sites()).toEqual([saved, ...(id ? [] : [site("one")]), ...entries]);
+    expect(JSON.stringify(CONFIG_STORE.drupal)).not.toContain("mcpApiKey");
+    expect(saved).not.toHaveProperty("mcpApiKey");
+  });
+
+  it.each([["changing", "one"], ["adding", undefined]])("%s a site keeps every other setting of the row, but no key", async (_way, id) => {
+    const row = { another: { field: 1 }, instances: [site("one"), site("two")] };
+    storeRow({ ...row, mcpApiKey: "a-key" });
+    const saved = await h.client.saveDrupalInstance({ ...ONE, id, mcpApiKey: KEY });
+    expect(CONFIG_STORE.drupal).toEqual({ ...row, instances: [saved, ...(id ? [] : [site("one")]), site("two")] });
+    expect(JSON.stringify(CONFIG_STORE.drupal)).not.toContain("mcpApiKey");
+  });
+
+  it.each([["before", KEY], ["after", KEY], ["before", undefined], ["after", undefined]])(
+    "one id is one listed site after the save, the other entry with it %s, key %s",
+    async (order, mcpApiKey) => {
+      const other = site("one", { siteUrl: "https://two.example", updatedAt: undefined });
+      const half = { id: "one", siteUrl: "https://half.example" };
+      store(half, ...(order === "before" ? [other, site("one")] : [site("one"), other]), site("two"));
+      const saved = await h.client.saveDrupalInstance({ ...ONE, id: "one", mcpApiKey });
+      expect(sites()).toEqual([saved, half, site("two")]);
+      h.read.mockImplementation((() => CONFIG_STORE.drupal) as unknown as typeof h.read);
+      const listed = await h.client.listDrupalInstances();
+      expect(listed.map((entry) => entry.siteUrl).sort()).toEqual([ONE.siteUrl, "https://two.example"].sort());
+      // The next call to this site goes to the address that was saved.
+      expect(sortMcpInstances(listed).find((entry) => entry.id === "one")?.siteUrl).toBe(ONE.siteUrl);
+    },
+  );
+
+  it.each([["changing", "one"], ["adding", undefined]])("%s a site writes the other listed sites in the form in which the list is read, and no other entry", async (_way, id) => {
+    const odd = { name: " Site two ", siteUrl: " https://two.example/ ", providerConfigKey: undefined, lastValidatedAt: 5, createdAt: 5, updatedAt: undefined, orgId: 5, runBy: " user-2 ", another: { field: 1 } };
+    const half = { ...UNFINISHED, name: " half ", updatedAt: 5 };
+    store(...(id ? [site("one")] : []), site("two", odd), half);
+    const saved = await h.client.saveDrupalInstance({ ...ONE, id, mcpApiKey: KEY });
+    const { updatedAt } = saved;
+    const written = site("two", { lastValidatedAt: undefined, createdAt: updatedAt, updatedAt, orgId: undefined, runBy: "user-2", another: { field: 1 } });
+    expect(sites()).toEqual([saved, written, half]);
+    h.read.mockImplementation((() => CONFIG_STORE.drupal) as unknown as typeof h.read);
+    expect((await h.client.listDrupalInstances())[0].id).toBe(saved.id);
+  });
+
+  it.each(["before", "after"])("a site beside it that stands %s it stays, whatever it has in common", async (order) => {
+    for (const other of [site("two", { siteUrl: ONE.siteUrl }), site("two", { nangoConnectionId: "one" }), { id: "one", siteUrl: ONE.siteUrl }]) {
+      store(...(order === "before" ? [other, site("one")] : [site("one"), other]));
+      const saved = await h.client.saveDrupalInstance({ ...ONE, id: "one" });
+      expect(saved).toMatchObject({ ...ONE, id: "one" });
+      expect(sites()).toEqual([saved, other]);
+    }
+  });
+
+  it("changing a site keeps its other fields as they are stored by then, and stores no key", async () => {
+    const newer = site("one", { lastValidatedAt: "2026-01-03T00:00:00.000Z", orgId: "org-1", runBy: "user-1", another: { field: 1 } });
+    afterTheFirstLook(() => store(site("two"), { ...newer, mcpApiKey: "a-key" }));
+    const saved = await h.client.saveDrupalInstance({ ...ONE, id: "one" });
+    expect(sites()).toEqual([{ ...newer, name: ONE.name, updatedAt: saved.updatedAt }, site("two")]);
+  });
+
+  it.each(SAVES)("a save %s writes the known fields of the site in the form in which the list is read", async (_way, save) => {
+    const odd = { id: 42, name: " Site ", nangoConnectionId: 42, lastValidatedAt: 5, createdAt: 5, orgId: 5, runBy: " user-1 ", another: 5 };
+    store(site("two"), site("one", odd));
+    const saved = await save("42");
+    const { updatedAt } = saved as { updatedAt: string };
+    expect(saved).toEqual({ ...ONE, id: "42", nangoConnectionId: "42", providerConfigKey: "cinatra-drupal", createdAt: updatedAt, updatedAt, runBy: "user-1", another: 5 });
+    expect(sites()).toEqual([saved, site("two")]);
+  });
+
+  it("a host that cannot change one setting gets an error before anything is changed", async () => {
+    const nango = vi.fn();
+    const older = buildDrupalInstanceClient({
+      connectorConfig: () =>
+        ({ read: h.read, write: h.write }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
+      nango,
+      connectionGate: () => h.gate as unknown as DrupalConnectionGateSlice,
+      warn: h.warn,
+    });
+    await expect(older.saveDrupalInstance({ ...ONE, mcpApiKey: KEY })).rejects.toThrow("cannot change one setting");
+    expect(nango).not.toHaveBeenCalled();
+    expect(h.write).not.toHaveBeenCalled();
   });
 });

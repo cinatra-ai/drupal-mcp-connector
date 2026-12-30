@@ -156,6 +156,10 @@ function buildHostBoundDeps(ctx: ExtensionHostContext): DrupalConnectorDeps {
 type HostConnectorConfigShape = {
   read<T>(connectorId: string, fallback: T): T;
   write(connectorId: string, value: unknown): void;
+  update?(
+    connectorId: string,
+    change: (stored: Record<string, unknown>) => Record<string, unknown>,
+  ): void;
 };
 
 // --- widget auth-config store (cinatra#975 Wave 2 — vendor-publish-direction
