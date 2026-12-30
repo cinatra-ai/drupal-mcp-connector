@@ -72,6 +72,9 @@ function harness(opts: {
         write: (key: string, value: unknown) => {
           store[key] = value;
         },
+        update: (key: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+          store[key] = change({ ...(store[key] as Record<string, unknown> | undefined) });
+        },
       }) as unknown as ReturnType<DrupalInstanceStoreDeps["connectorConfig"]>,
     nango: () => nango as unknown as DrupalNangoSurfaceSlice,
     connectionGate: () =>
