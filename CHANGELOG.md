@@ -5,6 +5,8 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Fixed: removing a site works on the sites as they are stored at that moment and keeps the rest of the row. A connection that another site names stays.
+
 - Fixed: the local-development save that adds a site without a check works on the sites as they are stored at that moment, and is refused when it names a site that is not stored any more.
 
 - Fixed: a save on the settings page that names an id is refused when this site is not stored any more, and a save keeps the sites beside it as they are stored at that moment. This needs a Cinatra version whose settings service has `update`.
