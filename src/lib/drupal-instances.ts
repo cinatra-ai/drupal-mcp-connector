@@ -147,10 +147,17 @@ export type DrupalConnectionGateSlice = Pick<
  * nangoSystem resolvers own the descriptive error).
  */
 export type DrupalInstanceStoreDeps = {
-  /** The host `connector-config` KV capability (read/write of the `drupal` row). */
+  /** The host `connector-config` KV capability (read/write of the `drupal` row).
+   * `update` applies a change to the row as it is stored at that moment and may
+   * run it more than once, so a change only computes. When it throws, nothing is
+   * written and the error comes back. Without `update` a save fails. */
   connectorConfig(): {
     read<T>(connectorId: string, fallback: T): T;
     write(connectorId: string, value: unknown): void;
+    update?(
+      connectorId: string,
+      change: (stored: Record<string, unknown>) => Record<string, unknown>,
+    ): void;
   };
   /** The connector-authored `nango-system` surface. */
   nango(): DrupalNangoSurfaceSlice;
@@ -180,6 +187,9 @@ export type DrupalInstanceClient = {
 };
 
 const CONFIG_KEY = "drupal";
+
+const KEY_REQUIRED = "MCP API key is required (min 8 chars).";
+const REMOVED_MEANWHILE = "The Drupal site was not saved, because it was removed in the meantime.";
 
 /**
  * Strip trailing slashes via a LINEAR char-index trim (the form core's module
@@ -230,42 +240,100 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     deps.connectorConfig().write(CONFIG_KEY, value);
   }
 
+  /**
+   * Answers how to change the list of sites as it is stored at that moment; the
+   * sites beside the changed one stay as they are. The save of the settings page takes this first, so a
+   * host without `update` refuses it at once.
+   */
+  function instancesChanger() {
+    const config = deps.connectorConfig();
+    if (typeof config.update !== "function") {
+      throw new Error(
+        "The Drupal settings were not saved: this version of Cinatra cannot change one setting. Update Cinatra.",
+      );
+    }
+    return (change: (instances: DrupalInstanceSettings[]) => DrupalInstanceSettings[]) =>
+      config.update?.(CONFIG_KEY, (stored) => ({
+        ...stored,
+        instances: change(
+          Array.isArray(stored.instances) ? (stored.instances as DrupalInstanceSettings[]) : [],
+        ),
+      }));
+  }
+
+  /**
+   * The sites as they are stored at this moment; a plain read may answer an earlier row. The change fails on
+   * purpose, so nothing is written.
+   */
+  function storedSites(changeInstances: ReturnType<typeof instancesChanger>): DrupalInstanceSettings[] {
+    const onlyLooked = new Error("The stored sites were only looked at.");
+    let sites: DrupalInstanceSettings[] = [];
+    try {
+      changeInstances((instances) => {
+        sites = instances.map((instance) => readEntry(instance));
+        throw onlyLooked;
+      });
+    } catch (error) {
+      if (error !== onlyLooked) throw error;
+    }
+    return sites;
+  }
+
+  /**
+   * One entry of the stored list. `now` stands for a date that is not stored, and a provider that is not stored
+   * stays empty, so nothing asks Nango here.
+   */
+  function readEntry(
+    entry: DrupalInstanceSettings | null,
+    now = new Date().toISOString(),
+  ): DrupalInstanceSettings {
+    const instance: Partial<DrupalInstanceSettings> = entry ?? {};
+    return {
+      id: String(instance.id ?? ""),
+      name: String(instance.name ?? "").trim(),
+      siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
+      nangoConnectionId: String(instance.nangoConnectionId ?? "").trim(),
+      providerConfigKey: String(instance.providerConfigKey ?? "").trim(),
+      lastValidatedAt:
+        typeof instance.lastValidatedAt === "string" ? instance.lastValidatedAt : undefined,
+      createdAt: typeof instance.createdAt === "string" ? instance.createdAt : now,
+      updatedAt: typeof instance.updatedAt === "string" ? instance.updatedAt : now,
+      // Optional multi-tenant install→org binding (cinatra#274).
+      orgId: typeof instance.orgId === "string" ? instance.orgId.trim() || undefined : undefined,
+      runBy: typeof instance.runBy === "string" ? instance.runBy.trim() || undefined : undefined,
+    };
+  }
+
+  /** One entry as it is stored: a key belongs to Nango, so no entry of the list keeps one. */
+  function withoutKey(entry: DrupalInstanceSettings): DrupalInstanceSettings {
+    if (!entry || typeof entry !== "object" || !("mcpApiKey" in entry)) return entry;
+    const { mcpApiKey: _key, ...rest } = entry;
+    return rest as DrupalInstanceSettings;
+  }
+
+  function isComplete(instance: DrupalInstanceSettings): boolean {
+    return Boolean(instance.id && instance.name && instance.siteUrl && instance.nangoConnectionId);
+  }
+
+  /** The place of the site with this id. An entry that is not complete is not in the list, so it is not found. */
+  function placeOf(sites: DrupalInstanceSettings[], id: string): number {
+    return sites.findIndex((site) => site.id === id && isComplete(site));
+  }
+
   function getDrupalAPISettings(): DrupalAPISettings {
     const settings = readSettings();
     return {
       instances: Array.isArray(settings.instances)
         ? settings.instances
+            .map((instance) => readEntry(instance))
             .map((instance) => ({
-              id: String(instance.id ?? ""),
-              name: String(instance.name ?? "").trim(),
-              siteUrl: normalizeSiteUrl(String(instance.siteUrl ?? "")),
-              nangoConnectionId: String(instance.nangoConnectionId ?? "").trim(),
-              providerConfigKey:
-                String(instance.providerConfigKey ?? "").trim() ||
-                deps.nango().providerConfigKeys.drupal,
-              lastValidatedAt:
-                typeof instance.lastValidatedAt === "string" ? instance.lastValidatedAt : undefined,
-              createdAt:
-                typeof instance.createdAt === "string"
-                  ? instance.createdAt
-                  : new Date().toISOString(),
-              updatedAt:
-                typeof instance.updatedAt === "string"
-                  ? instance.updatedAt
-                  : new Date().toISOString(),
-              // Optional multi-tenant install→org binding (cinatra#274).
-              orgId:
-                typeof instance.orgId === "string" ? instance.orgId.trim() || undefined : undefined,
-              runBy:
-                typeof instance.runBy === "string" ? instance.runBy.trim() || undefined : undefined,
+              ...instance,
+              providerConfigKey: instance.providerConfigKey || deps.nango().providerConfigKeys.drupal,
             }))
             // Require `nangoConnectionId` so only Nango-backed instances are
             // returned. Rows without a Nango pointer cannot be used for
             // credential lookup.
-            .filter(
-              (instance) =>
-                instance.id && instance.name && instance.siteUrl && instance.nangoConnectionId,
-            )
+            .filter(isComplete)
         : [],
     } satisfies DrupalAPISettings;
   }
@@ -314,12 +382,17 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     if (!trimmedName) throw new Error("Instance name is required.");
     if (!normalizedUrl) throw new Error("Site URL is required.");
 
-    const current = getDrupalAPISettings();
-    const existing = input.id ? current.instances.find((i) => i.id === input.id) : null;
+    const changeInstances = instancesChanger();
+    // An id that is given has to be the one of a listed site, now and when the site is stored. Only a save
+    // without an id adds a site.
+    const givenId = input.id || undefined;
+    const sites = givenId ? storedSites(changeInstances) : [];
+    const known: DrupalInstanceSettings | undefined = givenId ? sites[placeOf(sites, givenId)] : undefined;
+    if (givenId && !known) throw new Error(REMOVED_MEANWHILE);
 
-    const isNewInstance = !existing;
+    const isNewInstance = !known;
     if (isNewInstance && (!trimmedKey || trimmedKey.length < 8)) {
-      throw new Error("MCP API key is required (min 8 chars).");
+      throw new Error(KEY_REQUIRED);
     }
     if (!isNewInstance && trimmedKey && trimmedKey.length < 8) {
       throw new Error("MCP API key must be at least 8 chars when rotating.");
@@ -331,7 +404,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       );
     }
 
-    const id = existing?.id ?? randomUUID();
+    const id = givenId || randomUUID();
     const providerConfigKey = deps.nango().providerConfigKeys.drupal;
     const connectionId = id; // per-instance UUID
 
@@ -390,34 +463,29 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       }
     }
 
-    const nextOrgId = sessionBinding?.orgId ?? existing?.orgId;
-    const nextRunBy = sessionBinding?.runBy ?? existing?.runBy;
-
-    const next: DrupalInstanceSettings = existing
-      ? {
-          ...existing,
-          name: trimmedName,
-          siteUrl: normalizedUrl,
-          nangoConnectionId: connectionId,
-          providerConfigKey,
-          updatedAt: now,
-          orgId: nextOrgId,
-          runBy: nextRunBy,
-        }
-      : {
-          id,
-          name: trimmedName,
-          siteUrl: normalizedUrl,
-          nangoConnectionId: connectionId,
-          providerConfigKey,
-          createdAt: now,
-          updatedAt: now,
-          orgId: nextOrgId,
-          runBy: nextRunBy,
-        };
-
-    const remaining = current.instances.filter((i) => i.id !== next.id);
-    writeSettings({ instances: [next, ...remaining] });
+    let next: DrupalInstanceSettings | undefined;
+    changeInstances((instances) => {
+      const entries = instances.map((instance) => readEntry(instance, now));
+      const place = givenId ? placeOf(entries, givenId) : -1;
+      const existing: DrupalInstanceSettings | undefined = entries[place];
+      if (givenId && !existing) throw new Error(REMOVED_MEANWHILE);
+      next = {
+        // The other stored fields stay as they are.
+        ...withoutKey(instances[place]),
+        id,
+        name: trimmedName,
+        siteUrl: normalizedUrl,
+        nangoConnectionId: connectionId,
+        providerConfigKey,
+        lastValidatedAt: existing?.lastValidatedAt,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        orgId: sessionBinding?.orgId ?? existing?.orgId,
+        runBy: sessionBinding?.runBy ?? existing?.runBy,
+      };
+      return [next, ...instances.filter((_, index) => index !== place)].map(withoutKey);
+    });
+    if (!next) throw new Error("The Drupal site was not saved.");
 
     // Local Nango pointer write happens AFTER cinatra DB persist + readback —
     // this keeps the pointer-before-readback gap closed.
