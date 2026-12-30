@@ -9,6 +9,7 @@
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
+import { sortMcpInstances } from "../deps";
 import {
   buildDrupalInstanceClient,
   type DrupalConnectionGateSlice,
@@ -632,7 +633,9 @@ describe("saving one site in the list as it is stored at that moment", () => {
     store(site(" one "), site("one"));
     const saved = await save("one");
     expect(saved).toMatchObject({ ...ONE, id: "one" });
-    expect(sites()).toEqual([saved, site(" one ")]);
+    const beside = sites()[1] as { id: string };
+    expect(sites()).toEqual([saved, beside]);
+    expect(beside).toMatchObject({ id: " one ", siteUrl: "https:// one .example" });
     expect(await save(" one ")).toMatchObject({ ...ONE, id: " one " });
   });
 
@@ -727,6 +730,34 @@ describe("saving one site in the list as it is stored at that moment", () => {
     const saved = await h.client.saveDrupalInstance({ ...ONE, id, mcpApiKey: KEY });
     expect(CONFIG_STORE.drupal).toEqual({ ...row, instances: [saved, ...(id ? [] : [site("one")]), site("two")] });
     expect(JSON.stringify(CONFIG_STORE.drupal)).not.toContain("mcpApiKey");
+  });
+
+  it.each([["before", KEY], ["after", KEY], ["before", undefined], ["after", undefined]])(
+    "one id is one listed site after the save, the other entry with it %s, key %s",
+    async (order, mcpApiKey) => {
+      const other = site("one", { siteUrl: "https://two.example", updatedAt: undefined });
+      const half = { id: "one", siteUrl: "https://half.example" };
+      store(half, ...(order === "before" ? [other, site("one")] : [site("one"), other]), site("two"));
+      const saved = await h.client.saveDrupalInstance({ ...ONE, id: "one", mcpApiKey });
+      expect(sites()).toEqual([saved, half, site("two")]);
+      h.read.mockImplementation((() => CONFIG_STORE.drupal) as unknown as typeof h.read);
+      const listed = await h.client.listDrupalInstances();
+      expect(listed.map((entry) => entry.siteUrl).sort()).toEqual([ONE.siteUrl, "https://two.example"].sort());
+      // The next call to this site goes to the address that was saved.
+      expect(sortMcpInstances(listed).find((entry) => entry.id === "one")?.siteUrl).toBe(ONE.siteUrl);
+    },
+  );
+
+  it.each([["changing", "one"], ["adding", undefined]])("%s a site writes the other listed sites in the form in which the list is read, and no other entry", async (_way, id) => {
+    const odd = { name: " Site two ", siteUrl: " https://two.example/ ", providerConfigKey: undefined, lastValidatedAt: 5, createdAt: 5, updatedAt: undefined, orgId: 5, runBy: " user-2 ", another: { field: 1 } };
+    const half = { ...UNFINISHED, name: " half ", updatedAt: 5 };
+    store(...(id ? [site("one")] : []), site("two", odd), half);
+    const saved = await h.client.saveDrupalInstance({ ...ONE, id, mcpApiKey: KEY });
+    const { updatedAt } = saved;
+    const written = site("two", { lastValidatedAt: undefined, createdAt: updatedAt, updatedAt, orgId: undefined, runBy: "user-2", another: { field: 1 } });
+    expect(sites()).toEqual([saved, written, half]);
+    h.read.mockImplementation((() => CONFIG_STORE.drupal) as unknown as typeof h.read);
+    expect((await h.client.listDrupalInstances())[0].id).toBe(saved.id);
   });
 
   it.each(["before", "after"])("a site beside it that stands %s it stays, whatever it has in common", async (order) => {

@@ -483,7 +483,15 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         orgId: sessionBinding?.orgId ?? existing?.orgId,
         runBy: sessionBinding?.runBy ?? existing?.runBy,
       };
-      return [next, ...instances.filter((_, index) => index !== place)].map(withoutKey);
+      // One id is one listed site. The other listed sites are written in the form in which the list is read, with
+      // their other fields; an entry that is not listed stays.
+      const others = instances.flatMap((instance, index) => {
+        const site = entries[index];
+        if (!isComplete(site)) return [instance];
+        if (site.id === id) return [];
+        return [{ ...instance, ...site, providerConfigKey: site.providerConfigKey || providerConfigKey }];
+      });
+      return [next, ...others].map(withoutKey);
     });
     if (!next) throw new Error("The Drupal site was not saved.");
 
