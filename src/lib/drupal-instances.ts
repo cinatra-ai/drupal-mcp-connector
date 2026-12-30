@@ -187,6 +187,7 @@ export type DrupalInstanceClient = {
 
 const CONFIG_KEY = "drupal";
 
+const KEY_REQUIRED = "MCP API key is required (min 8 chars).";
 const REMOVED_MEANWHILE = "The Drupal site was not saved, because it was removed in the meantime.";
 
 /**
@@ -275,7 +276,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
     input: {
       now: string;
       isThisSite: (instance: DrupalInstanceSettings) => boolean;
-      /** Every entry with the same address gives way to this one. */
+      /** Every complete site with the same address gives way to this one. */
       replacesSameAddress: boolean;
       build: (existing: DrupalInstanceSettings | undefined) => DrupalInstanceSettings;
     },
@@ -290,7 +291,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
         ...instances.filter(
           (_, index) =>
             parsed[index].id !== next.id &&
-            (!input.replacesSameAddress || parsed[index].siteUrl !== next.siteUrl),
+            !(input.replacesSameAddress && isComplete(parsed[index]) && parsed[index].siteUrl === next.siteUrl),
         ),
       ];
     });
@@ -391,7 +392,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
 
     const isNewInstance = !known || !isComplete(known);
     if (isNewInstance && (!trimmedKey || trimmedKey.length < 8)) {
-      throw new Error("MCP API key is required (min 8 chars).");
+      throw new Error(KEY_REQUIRED);
     }
     if (!isNewInstance && trimmedKey && trimmedKey.length < 8) {
       throw new Error("MCP API key must be at least 8 chars when rotating.");
@@ -468,6 +469,7 @@ export function buildDrupalInstanceClient(deps: DrupalInstanceStoreDeps): Drupal
       replacesSameAddress: false,
       build: (existing) => {
         if (givenId && !existing) throw new Error(REMOVED_MEANWHILE);
+        if (!trimmedKey && !(existing && isComplete(existing))) throw new Error(KEY_REQUIRED);
         return {
           id,
           name: trimmedName,

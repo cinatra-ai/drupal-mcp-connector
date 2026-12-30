@@ -566,7 +566,7 @@ describe("saving one site in the list as it is stored at that moment", () => {
     ...more,
   });
   /** A site that is not complete: it is not listed, and it stays on the row as it is. */
-  const UNFINISHED = { id: "unfinished" };
+  const UNFINISHED = { id: "unfinished", siteUrl: "http://localhost:8082" };
   const REMOVED = "The Drupal site was not saved, because it was removed in the meantime.";
   const ONE = { name: "Newer", siteUrl: "https://one.example" };
   const LOCAL = { name: "Local", siteUrl: "http://localhost:8082" };
@@ -630,6 +630,22 @@ describe("saving one site in the list as it is stored at that moment", () => {
     expect(sites()).toEqual([UNFINISHED]);
     await h.client.saveDrupalInstance({ ...change, mcpApiKey: KEY });
     expect(sites()).toEqual([expect.objectContaining({ ...change, nangoConnectionId: "unfinished" })]);
+  });
+
+  it("a save without a key is refused when the site is not complete any more right before it is stored", async () => {
+    const half = { id: "one", siteUrl: ONE.siteUrl };
+    h.update.mockImplementationOnce((_key, change) => {
+      change(structuredClone(CONFIG_STORE.drupal) as Record<string, unknown>);
+      store(half);
+    });
+    await expect(h.client.saveDrupalInstance({ ...ONE, id: "one" })).rejects.toThrow("MCP API key is required");
+    expect(sites()).toEqual([half]);
+  });
+
+  it("adding a site for local development keeps a site at its address that is not complete", async () => {
+    store(site("two"), UNFINISHED);
+    const saved = await h.client.persistLocalDevDrupalInstanceUnvalidated(LOCAL);
+    expect(sites()).toEqual([saved, site("two"), UNFINISHED]);
   });
 
   it("adding a site keeps what is stored during the save", async () => {
