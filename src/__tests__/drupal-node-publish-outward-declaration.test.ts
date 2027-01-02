@@ -5,8 +5,8 @@ import { registerDrupalPrimitives } from "../mcp/registry";
 // cinatra#3745: a tool that publishes on a person's behalf declares `outward` on
 // its registration, so the host holds each call of it in an agent run for the
 // person's recorded decision. `drupal_node_publish` takes a node id and no stored item with a revision, so its declaration names no
-// subject: it is exactly `{}`. It is the only tool of this connector that
-// declares `outward: {}`; the four read tools state `outward: "none"` instead
+// subject: it is exactly `{}`. The two other write tools declare it too
+// (cinatra#6435), and the four read tools state `outward: "none"` instead
 // (outward-statements.test.ts).
 describe("drupal_node_publish declares that it acts outward (cinatra#3745)", () => {
   function registeredConfigs(): Map<string, Record<string, unknown>> {
@@ -27,10 +27,10 @@ describe("drupal_node_publish declares that it acts outward (cinatra#3745)", () 
     expect(config!.outward).toEqual({});
   });
 
-  it("declares outward: {} on drupal_node_publish only", () => {
+  it("declares outward: {} on the three write tools and on no other", () => {
     const declared = [...registeredConfigs()]
       .filter(([, config]) => typeof config.outward === "object" && config.outward !== null)
       .map(([name]) => name);
-    expect(declared).toEqual(["drupal_node_publish"]);
+    expect(declared.sort()).toEqual(["drupal_node_create_draft_revision", "drupal_node_publish", "drupal_node_update"]);
   });
 });

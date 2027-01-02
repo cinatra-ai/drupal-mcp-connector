@@ -24,7 +24,7 @@ describe("what each Drupal tool states about acting outward (cinatra#4515)", () 
     return "outward" in config ? config.outward : UNSTATED;
   }
 
-  it("states exactly: none on the four read tools, {} on publish, nothing on the rest", () => {
+  it("states exactly: none on the four read tools, {} on the three write tools, nothing on the bound read", () => {
     const stated = Object.fromEntries(
       [...registeredConfigs()].map(([name, config]) => [name, statement(config)]),
     );
@@ -33,8 +33,8 @@ describe("what each Drupal tool states about acting outward (cinatra#4515)", () 
       drupal_instances_list: "none",
       drupal_node_get: "none",
       drupal_node_read_for_edit: UNSTATED,
-      drupal_node_update: UNSTATED,
-      drupal_node_create_draft_revision: UNSTATED,
+      drupal_node_update: {},
+      drupal_node_create_draft_revision: {},
       drupal_node_list: "none",
       drupal_node_publish: {},
     });

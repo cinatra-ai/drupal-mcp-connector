@@ -21,7 +21,7 @@ describe("Drupal reading marks", () => {
     return configs;
   }
 
-  it("marks only the site reads and accounts for every registered tool", () => {
+  it("marks the site reads and the two page writes, and accounts for every registered tool", () => {
     const marks = Object.fromEntries(
       [...registeredConfigs()].map(([name, config]) => [name, config.annotations]),
     );
@@ -31,8 +31,8 @@ describe("Drupal reading marks", () => {
       drupal_node_read_for_edit: { title: "Read a Drupal node for editing", ...readHints },
       drupal_status: undefined,
       drupal_instances_list: undefined,
-      drupal_node_update: undefined,
-      drupal_node_create_draft_revision: undefined,
+      drupal_node_update: { title: "Update a Drupal node", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      drupal_node_create_draft_revision: { title: "Save a Drupal draft revision", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       drupal_node_publish: undefined,
     });
   });

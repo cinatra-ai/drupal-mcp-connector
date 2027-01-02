@@ -107,7 +107,7 @@ export const nodeUpdateSchema = z.object({
   ...editArguments,
   // Declared so that validation keeps it and the handler can refuse `true`:
   // an undeclared key is dropped before the handler runs. Publishing stays on
-  // drupal_node_publish, the tool declared outward.
+  // drupal_node_publish.
   publish: z.boolean().optional().describe("Not supported here: drupal_node_update never publishes and refuses true. Publish with drupal_node_publish (with expectedBinding and fields it writes and publishes in one save)."),
 });
 
@@ -554,8 +554,8 @@ async function moduleTools(instance: DrupalMcpInstance, path: keyof typeof MODUL
 /** Write (and with `publish` publish) an unpublished page, or with no fields
  * only publish it, through the Cinatra module, only if it is unchanged since
  * the read that `binding` comes from. A binding of a published page changes
- * the public page itself, which stays published: only drupal_node_publish,
- * the tool declared outward, may pass one, and always with fields. */
+ * the public page itself, which stays published: only drupal_node_publish
+ * may pass one, and always with fields. */
 async function writeDefaultRevisionBound(
   instance: DrupalMcpInstance,
   nodeId: string,
@@ -734,7 +734,7 @@ export function createDrupalPrimitiveHandlers() {
 
     drupal_node_update: boundAware(async (request, stage) => {
       const parsed = nodeUpdateSchema.parse(request.input);
-      // Publishing goes through drupal_node_publish, the tool declared outward.
+      // Publishing goes through drupal_node_publish.
       if (parsed.publish === true) throw REFUSAL.updateDoesNotPublish();
       const edit = editArgumentsOf(parsed, stage !== undefined);
       const binding = edit.binding === undefined ? undefined : checkEditBinding(edit.binding, { instanceId: parsed.instanceId, nid: Number(parsed.nodeId) });
