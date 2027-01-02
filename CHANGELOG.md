@@ -5,7 +5,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- Changed: `drupal_node_update` and `drupal_node_create_draft_revision` declare `outward: {}`, as `drupal_node_publish` does, and carry the five MCP tool markings. In an agent run a model step's call of either now needs the person's recorded decision, and one decision admits one call (cinatra#6435).
+- Changed: `drupal_node_update` and `drupal_node_create_draft_revision` declare `outward: {}`, as `drupal_node_publish` does, and carry the five MCP tool markings. In an agent run a model step's call of either now needs the person's recorded decision, and one decision admits one call.
 
 - Fixed: removing a site works on the sites as they are stored at that moment and keeps the rest of the row. A connection that another site names stays.
 
