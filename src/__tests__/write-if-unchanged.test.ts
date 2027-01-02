@@ -190,10 +190,10 @@ describe("registry declarations", () => {
     expect(config?.passthroughStep).toBe("read");
     expect(config && "outward" in config).toBe(false);
   });
-  it("declares passthroughStep publishing on the three write tools and outward: {} on publish", () => {
+  it("declares passthroughStep publishing and outward: {} on the three write tools", () => {
     const seen = configs();
     for (const name of ["drupal_node_update", "drupal_node_publish", "drupal_node_create_draft_revision"]) expect(seen.get(name)?.passthroughStep).toBe("publishing");
-    expect(seen.get("drupal_node_publish")?.outward).toEqual({});
+    for (const name of ["drupal_node_update", "drupal_node_publish", "drupal_node_create_draft_revision"]) expect(seen.get(name)?.outward).toEqual({});
     expect([...seen].filter(([, c]) => "passthroughStep" in c).map(([n]) => n).sort()).toEqual(["drupal_node_create_draft_revision", "drupal_node_publish", "drupal_node_read_for_edit", "drupal_node_update"]);
   });
 });

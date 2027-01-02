@@ -122,14 +122,15 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
 // Registration
 // ---------------------------------------------------------------------------
 
-// cinatra#3745: `drupal_node_publish` publishes on a person's behalf, so its
-// registration declares `outward`: the host holds each call of it during an
-// agent run for the person's recorded decision. It takes a node id and no
-// stored item with a revision, so it names no subject. A declaration only adds
+// cinatra#3745, cinatra#6435: `drupal_node_publish`, `drupal_node_update` and
+// `drupal_node_create_draft_revision` write to a site on a person's behalf, so
+// their registrations declare `outward`: the host holds each call of one during
+// an agent run for the person's recorded decision. They take a node id and no
+// stored item with a revision, so they name no subject. A declaration only adds
 // a hold; it never authorizes a call. A host that does not read the field
 // ignores it. Spread from a constant so an SDK config type without the field
 // still accepts it.
-const OUTWARD_TOOL_NAMES = new Set(["drupal_node_publish"]);
+const OUTWARD_TOOL_NAMES = new Set(["drupal_node_publish", "drupal_node_update", "drupal_node_create_draft_revision"]);
 const OUTWARD = { outward: {} };
 
 // cinatra#4515: `drupal_node_get` and `drupal_node_list` state the opposite,
@@ -142,8 +143,8 @@ const OUTWARD = { outward: {} };
 // than SDK ABI 2.9.0 cannot read the value and holds the tool during an agent
 // run. `drupal_node_read_for_edit` states nothing on purpose: its registration
 // declares `passthroughStep: "read"` and the host serves that only on a
-// registration with no `outward` (see below). The three write tools state
-// nothing here yet. Spread from a constant like `outward` above.
+// registration with no `outward` (see below). Spread from a constant like
+// `outward` above.
 const NO_OUTWARD_TOOL_NAMES = new Set([
   "drupal_status",
   "drupal_instances_list",
@@ -163,6 +164,17 @@ const READ_MARKS: Record<string, { annotations: typeof READ_HINTS & { title: str
   drupal_node_get: { annotations: { title: "Read a Drupal node", ...READ_HINTS } },
   drupal_node_list: { annotations: { title: "List Drupal nodes", ...READ_HINTS } },
   drupal_node_read_for_edit: { annotations: { title: "Read a Drupal node for editing", ...READ_HINTS } },
+};
+
+// cinatra#6435: the five markings of the two page writes. An update replaces
+// field values of a page, so it is marked destructive; a draft revision adds a
+// revision and leaves the published page as it is. Neither is marked
+// idempotent: a repeated call is not known to change nothing.
+const WRITE_HINTS = { readOnlyHint: false, idempotentHint: false, openWorldHint: true } as const;
+
+const WRITE_MARKS: Record<string, { annotations: typeof WRITE_HINTS & { title: string; destructiveHint: boolean } }> = {
+  drupal_node_update: { annotations: { title: "Update a Drupal node", destructiveHint: true, ...WRITE_HINTS } },
+  drupal_node_create_draft_revision: { annotations: { title: "Save a Drupal draft revision", destructiveHint: false, ...WRITE_HINTS } },
 };
 
 // cinatra#3745 (owner decision 1234 A): a flow step reads the page and writes
@@ -238,6 +250,7 @@ export function registerDrupalPrimitives(server: ExtensionMcpToolServer): void {
         ...(NO_OUTWARD_TOOL_NAMES.has(name) ? NO_OUTWARD : {}),
         ...(PASSTHROUGH_STEPS[name] ?? {}),
         ...(READ_MARKS[name] ?? {}),
+        ...(WRITE_MARKS[name] ?? {}),
       },
       async (input): Promise<ExtensionMcpToolResult> => {
         const result = await handler({
